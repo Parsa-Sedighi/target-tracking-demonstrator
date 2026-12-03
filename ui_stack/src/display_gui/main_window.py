@@ -8,6 +8,7 @@ import math
 import sys
 import time
 from collections import deque
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -18,9 +19,11 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QGroupBox,
                                QSizePolicy, QVBoxLayout, QWidget)
 
 from demo_detector import DemoDetector
+from session_logger import SessionLogger  # UC-06 data logging
 from video_canvas import HUDOverlayRenderer  # Parsa's box/crosshair drawing
 from camera_source import CameraSource, load_camera_config
 
+LOG_DIR = Path(__file__).resolve().parents[3] / "logs"   # <repo>/logs
 DEMO_SIZE = (960, 540)          # width, height of the demo background
 LOST_FRAMES_LIMIT = 15          # frames without the target before SEARCHING
 MATCH_DISTANCE = 0.18           # how far (fraction of frame width) a target may move per frame
@@ -75,6 +78,7 @@ class MainWindow(QMainWindow):
         self.model_name = detector_name or ("Model" if detector else None)
         self.demo_detector = DemoDetector()
         self.renderer = HUDOverlayRenderer()
+        self.logger = SessionLogger(LOG_DIR)
 
         self.camera_config_path = camera_config_path
         self.camera_capture_factory = camera_capture_factory
@@ -312,6 +316,8 @@ class MainWindow(QMainWindow):
         self.last_dets = detections
         matched = self._update_target(detections, frame.shape[1])
         self._update_state(matched)
+        if self.tracking:    # log the clean frame, before boxes are drawn on it
+            self.logger.log(frame, self.state, matched)
 
         # Parsa's renderer prints each box's "class" text, so the ID is added to it
         # here (for drawing only; the real class name is unchanged).
@@ -462,6 +468,8 @@ class MainWindow(QMainWindow):
             self.state = "SEARCHING"     # becomes TRACKING on the next frame if the target is visible
             self._show_state()
             self._refresh_buttons()
+            folder = self.logger.start()
+            self.statusBar().showMessage(f"Logging to {folder.name}")
 
     def _on_stop(self):
         self.tracking = False
@@ -469,8 +477,17 @@ class MainWindow(QMainWindow):
         self._show_state()
         self._refresh_buttons()
         self.statusBar().showMessage("Tracking stopped.")
+        self._stop_logging()
+
+    def _stop_logging(self):
+        summary = self.logger.stop()
+        if summary is not None:
+            self.statusBar().showMessage(
+                f"Saved {summary['frames_written']} of {summary['frames_received']} frames "
+                f"to logs/{self.logger.folder.name}")
 
     def _clear_target(self):
+        self._stop_logging()    # changing or losing the source ends the session
         self.selected = None
         self.tracking = False
         self.lost_frames = 0
@@ -479,6 +496,7 @@ class MainWindow(QMainWindow):
         self._refresh_buttons()
 
     def closeEvent(self, event):
+        self._stop_logging()
         if self.capture is not None:
             self.capture.release()
         super().closeEvent(event)
