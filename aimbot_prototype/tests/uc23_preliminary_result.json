@@ -1,0 +1,216 @@
+{
+  "jira": "PROJECT23-61",
+  "use_case": "UC-23",
+  "status": "PRELIMINARY MOCK TESTS PASSED; hardware and real ROS transport untested",
+  "date": "2026-12-04",
+  "timezone": "America/Los_Angeles",
+  "source_base_commit": "18e21cfb734110b76e330ca32dd64d366c284500",
+  "branch": "jayden/008-PROJECT23-61-camera-rate-errors",
+  "environment": {
+    "os": "Windows",
+    "python": "3.11.0",
+    "numpy": "2.4.6",
+    "opencv": "5.0.0",
+    "detector": "sim_truth (no trained model)",
+    "gimbal": "sim",
+    "ROS": "API message/publisher spies; no rclpy executor or DDS"
+  },
+  "uc23": {
+    "passed": 25,
+    "failed": 0,
+    "skipped": 0,
+    "cases": [
+      "test_each_tracked_frame_reaches_bus_ros_and_controller[30]",
+      "test_each_tracked_frame_reaches_bus_ros_and_controller[60]",
+      "test_each_tracked_frame_reaches_bus_ros_and_controller[130]",
+      "test_invalid_measurement_cannot_refresh_controller_or_publish[duplicate]",
+      "test_invalid_measurement_cannot_refresh_controller_or_publish[older_id]",
+      "test_invalid_measurement_cannot_refresh_controller_or_publish[older_stamp]",
+      "test_invalid_measurement_cannot_refresh_controller_or_publish[stale]",
+      "test_invalid_measurement_cannot_refresh_controller_or_publish[future]",
+      "test_invalid_measurement_cannot_refresh_controller_or_publish[nan_stamp]",
+      "test_invalid_measurement_cannot_refresh_controller_or_publish[nan_box]",
+      "test_invalid_measurement_cannot_refresh_controller_or_publish[nan_score]",
+      "test_stale_camera_holds_even_with_fresh_external_commands[angle]",
+      "test_stale_camera_holds_even_with_fresh_external_commands[rate]",
+      "test_stale_camera_holds_even_with_fresh_external_commands[external]",
+      "test_rejected_outlier_does_not_extend_measurement_deadline",
+      "test_measurement_expiring_during_compute_cannot_command",
+      "test_new_lock_waits_for_its_own_measurement",
+      "test_precomputed_command_cannot_use_superseded_measurement[new_frame]",
+      "test_precomputed_command_cannot_use_superseded_measurement[new_lock]",
+      "test_external_target_with_evicted_frame_is_not_stamped_as_current",
+      "test_controller_uses_newest_frame_and_current_prediction",
+      "test_live_camera_rate_and_freeze[angle-30]",
+      "test_live_camera_rate_and_freeze[angle-60]",
+      "test_live_camera_rate_and_freeze[rate-30]",
+      "test_live_camera_rate_and_freeze[rate-60]"
+    ],
+    "measurements": [
+      {
+        "test": "test_each_tracked_frame_reaches_bus_ros_and_controller[30]",
+        "kind": "deterministic_mock",
+        "camera_hz": 30,
+        "frames": 30,
+        "offsets": 30,
+        "injected_latency_ms": 8.0
+      },
+      {
+        "test": "test_each_tracked_frame_reaches_bus_ros_and_controller[60]",
+        "kind": "deterministic_mock",
+        "camera_hz": 60,
+        "frames": 60,
+        "offsets": 60,
+        "injected_latency_ms": 8.0
+      },
+      {
+        "test": "test_each_tracked_frame_reaches_bus_ros_and_controller[130]",
+        "kind": "deterministic_mock",
+        "camera_hz": 130,
+        "frames": 130,
+        "offsets": 130,
+        "injected_latency_ms": 8.0
+      },
+      {
+        "test": "test_live_camera_rate_and_freeze[angle-30]",
+        "kind": "live_simulator",
+        "camera_requested_hz": 30,
+        "mode": "angle",
+        "capture_hz": 30.000000000027285,
+        "offset_hz": 30.000000000027285,
+        "macro_cap_hz": 10,
+        "captured_frames": 57,
+        "offsets": 57,
+        "vision_skipped_during_window": 0,
+        "capture_to_offset_p95_ms": 9.941286668390603,
+        "freeze_to_hold_ms": 128.24920000002749,
+        "measurement_deadline_ms": 120.0
+      },
+      {
+        "test": "test_live_camera_rate_and_freeze[angle-60]",
+        "kind": "live_simulator",
+        "camera_requested_hz": 60,
+        "mode": "angle",
+        "capture_hz": 60.00000000005457,
+        "offset_hz": 60.00000000005457,
+        "macro_cap_hz": 10,
+        "captured_frames": 115,
+        "offsets": 115,
+        "vision_skipped_during_window": 0,
+        "capture_to_offset_p95_ms": 10.09933333459685,
+        "freeze_to_hold_ms": 122.10069999991902,
+        "measurement_deadline_ms": 120.0
+      },
+      {
+        "test": "test_live_camera_rate_and_freeze[rate-30]",
+        "kind": "live_simulator",
+        "camera_requested_hz": 30,
+        "mode": "rate",
+        "capture_hz": 30.000000000027285,
+        "offset_hz": 30.000000000027285,
+        "macro_cap_hz": 10,
+        "captured_frames": 57,
+        "offsets": 57,
+        "vision_skipped_during_window": 0,
+        "capture_to_offset_p95_ms": 10.829693334562762,
+        "freeze_to_hold_ms": 128.5811999998714,
+        "measurement_deadline_ms": 120.0
+      },
+      {
+        "test": "test_live_camera_rate_and_freeze[rate-60]",
+        "kind": "live_simulator",
+        "camera_requested_hz": 60,
+        "mode": "rate",
+        "capture_hz": 60.00000000005457,
+        "offset_hz": 60.00000000005457,
+        "macro_cap_hz": 10,
+        "captured_frames": 115,
+        "offsets": 115,
+        "vision_skipped_during_window": 0,
+        "capture_to_offset_p95_ms": 10.403466667958128,
+        "freeze_to_hold_ms": 123.86020000008102,
+        "measurement_deadline_ms": 120.0
+      }
+    ]
+  },
+  "validation": {
+    "prototype_ros_node_travel_limit": {
+      "report": "prototype-final.xml",
+      "tests": 188,
+      "passed": 177,
+      "failed": 2,
+      "errors": 0,
+      "skipped": 9,
+      "duration_s": 149.899,
+      "failures": [
+        "test_track_card_meets_latency_and_fov",
+        "test_reacquire_after_occlusion"
+      ]
+    },
+    "baseline_comparison": {
+      "report": "baseline-regression.xml",
+      "tests": 163,
+      "passed": 152,
+      "failed": 2,
+      "errors": 0,
+      "skipped": 9,
+      "duration_s": 153.264,
+      "failures": [
+        "test_track_card_meets_latency_and_fov",
+        "test_reacquire_after_occlusion"
+      ],
+      "method": "Loaded the unchanged 18e21cf engine in a separate process. Shared dependencies include the exact restored LiDAR module and the explicit LiDAR simulator fixture repair; the new freshness config key is unused by the baseline engine. UC-23 tests were excluded from this baseline run.",
+      "conclusion": "The same telemetry-dropout and occlusion/reacquisition tests fail without UC-23 changes. The full suite is not green."
+    },
+    "camera_swap_regression": {
+      "report": "camera-swap-regression.xml",
+      "tests": 28,
+      "passed": 28,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "duration_s": 7.494,
+      "failures": []
+    },
+    "earlier_targeted_regression": {
+      "report": "targeted-regression.xml",
+      "tests": 2,
+      "passed": 2,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "duration_s": 22.057,
+      "failures": []
+    },
+    "other_existing_collection_errors": {
+      "count": 11,
+      "report": "ui-collection.txt",
+      "cause": "Existing stow test imports a missing stow module; UC-11 through UC-20 tests import aimbot.ucXX modules that are stored under other folders. These test/source paths are unchanged from 18e21cf.",
+      "scope": [
+        "ui_stack/tests/test_stow.py",
+        "ui_stack/tests/test_uc11_click_designate.py",
+        "ui_stack/tests/test_uc12_target_retention.py",
+        "ui_stack/tests/test_uc13_reacquisition.py",
+        "ui_stack/tests/test_uc14_halt.py",
+        "ui_stack/tests/test_uc16_self_test.py",
+        "ui_stack/tests/test_uc17_save_shutdown.py",
+        "ui_stack/tests/test_uc18_external_tracker.py",
+        "ui_stack/tests/test_uc19_session_export.py",
+        "ros2_ws/src/perception_stack/detection_tracking/test_uc15_manual_jog.py",
+        "ros2_ws/src/operator_stack/test_uc20_storage_monitor.py"
+      ]
+    },
+    "prerequisite_repairs": [
+      "Restored sensors/lidar.py byte-for-byte from before 08bf129: current main engine and tests still import it, and failed to import without it. Current default sensor configuration preserved.",
+      "Made the older LiDAR calibration test enable lidar.backend=sim explicitly, since main removed that backend from default.yaml."
+    ]
+  },
+  "limits": [
+    "Deterministic 130 Hz checks advance an injected clock; they are not measured 130 Hz hardware throughput.",
+    "Live cadence and latency values measure the Windows simulator and synchronous in-process publication, not subscriber receipt over ROS DDS.",
+    "No physical camera, gimbal, Jetson deployment or trained-model performance was tested.",
+    "120 ms is a configurable software freshness deadline, not a verified hardware acceptance limit. External ROS consumers also need capture-age and silence checks.",
+    "Existing broader regression and import failures remain documented above; this report does not claim a clean full repository suite."
+  ],
+  "tested_engine_lf_sha256": "20fd4e8d70c62e325fff64c3bad717a3966ff5a2c68f68454ac0695a6e98e5bf"
+}

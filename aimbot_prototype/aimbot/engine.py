@@ -127,6 +127,9 @@ class Engine:
         self.kf_lock = threading.Lock()
         self.controller = TrackingController(cfg.get("control", {}), self.gimbal.max_rate)
         self.control_source = str(cfg.get_path("control.source", "internal"))
+        self.max_measurement_age = float(cfg.get_path("control.max_measurement_age_s", 0.12))
+        if not math.isfinite(self.max_measurement_age) or self.max_measurement_age <= 0:
+            raise ValueError("control.max_measurement_age_s must be finite and positive")
         self.logger = SessionLogger(cfg.get("logging", {}))
         self.framebuf.listeners.append(self.logger.log_frame)   # every captured frame, independent of vision
         self.ocr = OcrWorker(cfg.get("ocr", {}), self._on_ocr)
@@ -686,6 +689,7 @@ class Engine:
     def _on_new_lock(self, desc: str) -> None:
         with self.kf_lock:
             self.kf.reset()
+            self._last_meas = None
         self.controller.reset()
         self.stats["acquisitions"] += 1
         if self._t_lost_event is not None:
@@ -721,6 +725,8 @@ class Engine:
         while self._ext_targets:
             fid, x, y, w, h, cls, t_rx = self._ext_targets.popleft()
             src = self.framebuf.get(fid) if fid >= 0 else None
+            if fid >= 0 and src is None:
+                continue  # a missing historical frame must not inherit the current frame's timestamp
             src = src or frame
             W, H = src.width, src.height
             bbox = ((x - w / 2) * W, (y - h / 2) * H, (x + w / 2) * W, (y + h / 2) * H)
@@ -792,15 +798,24 @@ class Engine:
         return (p[0], p[1]) if p is not None else None
 
     def _publish_measurement(self, frame: Frame, bbox, score: float) -> bool:
+        # UC-23: capture time, not arrival time, determines whether data is current.
+        # Do not turn a replayed frame into a new controller update.
+        age = clock.now() - frame.t_capture
+        if not 0 <= age <= self.max_measurement_age or not all(math.isfinite(v) for v in (*bbox, score)):
+            return False
         meas = self._measure(frame, bbox, score)
         sigma_px = float(self.cfg.get_path("kalman.meas_sigma_px", 3.0))
         r = (sigma_px / self.intr.fx) ** 2
         with self.kf_lock:
+            last = self._last_meas
+            if last is not None and (meas.frame_id <= last.frame_id or meas.t_capture <= last.t_capture):
+                return False
             accepted = self.kf.update(meas.t_capture, meas.az, meas.el, r)
+            if accepted:
+                self._last_meas = meas
         if not accepted:
             self.stats["kf_rejected"] = self.stats.get("kf_rejected", 0) + 1
             return False
-        self._last_meas = meas
         self._err_window.append((meas.t_capture, D(meas.err_az), D(meas.err_el)))
         t_pub = clock.now()
         self.bus.publish(Topics.TARGET_OFFSET, {
@@ -933,20 +948,9 @@ class Engine:
                     self.gimbal.hold()
                     st = self.sm.state
                 if st == TRACKING:
-                    if self.control_source == "external":
-                        ec = self._ext_cmd
-                        if ec is not None and t - ec[2] < 0.2:
-                            cmd = GimbalCommand("rate", ec[0], ec[1])
-                            cmd = self._command_for_state(cmd, TRACKING)
-                        else:
-                            self._hold(t, TRACKING)
-                    else:
-                        with self.kf_lock:
-                            cmd = self.controller.compute(t, self.kf.predict_to, g, self._aim_offset())
-                        if cmd is not None:
-                            cmd = self._command_for_state(cmd, TRACKING)
-                        else:
-                            self._hold(t, TRACKING)
+                    cmd = self._tracking_command(t, g)
+                    if cmd is None:
+                        self._hold(t, TRACKING)
                 elif st == SEARCHING:
                     lost_at = self.sm.lost_at
                     cmd = None
@@ -973,11 +977,6 @@ class Engine:
                         self._hold(t, LOST)
                 elif st in (IDLE, PAUSED):
                     cmd = self._apply_jog(t, g)
-                # frame -> command latency (age of the newest measurement used)
-                if cmd is not None and self.kf.t is not None and st == TRACKING:
-                    if self._kf_t_seen != self.kf.t:
-                        self._kf_t_seen = self.kf.t
-                        self.lat_cmd_ms.append((t - self.kf.t) * 1000.0)
                 if self.ros2 is None and self.gimbal.kind == "esp32":
                     self.gimbal.set_jetson_state(st)
                 self._publish_heartbeat(t, st, g, cmd, loop)
@@ -985,13 +984,42 @@ class Engine:
                 log.exception("control loop error")
             self.control_rate.tick()
 
-    def _command_for_state(self, cmd: GimbalCommand, expected: str) -> Optional[GimbalCommand]:
+    def _tracking_command(self, t: float, g) -> Optional[GimbalCommand]:
+        with self.kf_lock:
+            t = max(t, clock.now())
+            meas = self._last_meas
+            # KF.t can advance on a rejected outlier. Only an accepted camera
+            # measurement refreshes this deadline; a frozen camera must stop motion.
+            if meas is None or not self.kf.initialized or not 0 <= t - meas.t_capture <= self.max_measurement_age:
+                self.controller.reset()
+                return None
+            if self.control_source == "external":
+                ec = self._ext_cmd
+                cmd = GimbalCommand("rate", ec[0], ec[1]) if ec is not None and 0 <= t - ec[2] < 0.2 else None
+            else:
+                cmd = self.controller.compute(t, self.kf.predict_to, g, self._aim_offset())
+        if cmd is None:
+            return None
+        return self._command_for_state(cmd, TRACKING, meas.t_capture)
+
+    def _command_for_state(self, cmd: GimbalCommand, expected: str,
+                           measurement_t: Optional[float] = None) -> Optional[GimbalCommand]:
         # A vision-thread loss can occur while the controller computes a command.
         # Never send that stale tracking command after the transition's hold command.
-        with self._motion_lock:
+        with self._motion_lock, self.kf_lock:
             if self.sm.state != expected:
                 return None
+            if expected == TRACKING and (measurement_t is None or
+                                        self._last_meas is None or self._last_meas.t_capture != measurement_t or
+                                        not self.kf.initialized or
+                                        not 0 <= clock.now() - measurement_t <= self.max_measurement_age):
+                return None
             self.gimbal.command(cmd)
+            if expected == TRACKING and self._kf_t_seen != measurement_t:
+                self._kf_t_seen = measurement_t
+                self.lat_cmd_ms.append((clock.now() - measurement_t) * 1000.0)
+            # A previous hold must not suppress the next hold after motion resumes.
+            self._hold_sent_t = -math.inf
             return cmd
 
     def _hold(self, t: float, expected: str) -> None:
