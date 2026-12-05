@@ -3,8 +3,8 @@
 #
 # Other configs "extends:" this file and only list what changes:
 #   webcam.yaml            real camera + YOLO on your PC, no gimbal (dry run)
-#   jetson_hw.yaml         Jetson + FLIR Blackfly S + Gremsy Mio (MAVLink) + TF02-Pro
-#   jetson_esp32.yaml      same, with the gimbal/LiDAR behind the ESP32-S3 PCB
+#   jetson_hw.yaml         Jetson + FLIR Blackfly S + Gremsy Mio (MAVLink)
+#   jetson_esp32.yaml      same, with the gimbal behind the ESP32-S3 PCB
 #   jetson_headless.yaml   jetson_hw + operator gateway, GUI runs on the laptop
 #
 # Command-line overrides:  python -m aimbot --set sim.scenario=ball_drop --set control.mode=rate
@@ -45,13 +45,9 @@ gimbal:
   sim_fb_latency_ms: 5       # encoder feedback transport
   sim_encoder_noise_deg: 0.005
 
-lidar:
-  backend: sim               # sim | serial | esp32 | none
-  rate_hz: 100
-  beam_deg: 3.0              # TF02-Pro detection angle
-  noise_cm: 1.5
-  bias_cm: 2.5               # sim only: deliberate bias so the calibration routine has something to fix
-  corrupt_prob: 0.01         # sim only: fraction of frames corrupted to exercise checksum rejection
+laser:                       # aiming laser on the gimbal, next to the camera
+  backend: sim               # sim | none  (hardware switch not chosen yet: none = state recorded, nothing switched)
+  sim_offset_px: [18, -11]   # sim only: laser spot offset from the image centre, for the laser calibration to find
 
 detector:
   backend: sim_truth         # yolo | color | sim_truth (simulator ground truth + noise, no model needed)
@@ -134,8 +130,14 @@ search:
   on_lost: hold              # hold | home   (after the window expires: ES-03.2 = hold + alert)
 
 safety:
-  gimbal_timeout_s: 0.5      # ES-11.3: feedback lost > 0.5 s -> FAULT, motion stops
-  home_on_shutdown: true
+  gimbal_timeout_s: 0.5      # ES-11.3: feedback lost > 0.5 s -> FAULT, motion stops, laser off
+  # STOW = stop tracking, laser off, gimbal level + forward with pan unwound to 0 (cable never left wound)
+  stow_on_startup: true
+  stow_on_shutdown: true
+  stow_on_link_loss: true    # gimbal link lost: laser off now, stow when the link is back; operator link lost: stow
+  stow_rate_dps: 60          # unwinding speed
+  stow_timeout_s: 10
+  stow_tolerance_deg: 0.3
 
 vision: {history_frames: 24}
 manual: {box_frac: 0.07}     # click-to-track box size (fraction of frame width) when not on a detection
@@ -159,7 +161,10 @@ ocr:
   min_conf: 60               # below this mean word confidence the result is reported as unreadable
   # tesseract_cmd: "C:/Program Files/Tesseract-OCR/tesseract.exe"
 
-calibration: {file: calibration.json}
+calibration:
+  file: calibration.json
+  laser_min_contrast: 35     # laser spot = red increase between a laser-off and a laser-on frame
+  click_timeout_s: 120       # spot not found automatically -> operator clicks it within this time
 selftest: {min_fps: 30, move_gimbal: true}
 
 gateway:                     # operator gateway: GUI on the laptop, engine on the Jetson
