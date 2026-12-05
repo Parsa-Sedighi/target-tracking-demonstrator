@@ -13,6 +13,21 @@ class String:
         self.data = ""
 
 
+class Time:
+    def __init__(self, nanoseconds):
+        self.nanoseconds = nanoseconds
+
+    def to_msg(self):
+        sec, nanosec = divmod(self.nanoseconds, 1_000_000_000)
+        return SimpleNamespace(sec=sec, nanosec=nanosec)
+
+
+class Vector3Stamped:
+    def __init__(self):
+        self.header = SimpleNamespace(stamp=None, frame_id="")
+        self.vector = SimpleNamespace(x=0.0, y=0.0, z=0.0)
+
+
 class Publisher:
     def __init__(self, topic):
         self.topic = topic
@@ -31,6 +46,7 @@ class Node:
 
     def create_publisher(self, message_type, topic, qos):
         publisher = self.publishers[topic] = Publisher(topic)
+        publisher.qos = qos
         return publisher
 
     def create_subscription(self, message_type, topic, callback, qos):
@@ -43,6 +59,9 @@ class Node:
 
     def get_logger(self):
         return logging.getLogger("uc09.mock_ros_node")
+
+    def get_clock(self):
+        return SimpleNamespace(now=lambda: Time(int((clock.now() + 1000.0) * 1e9)))
 
 
 def install_ros2_mock(monkeypatch):
@@ -57,9 +76,9 @@ def install_ros2_mock(monkeypatch):
     rclpy.qos = module("rclpy.qos", QoSProfile=lambda **kwargs: SimpleNamespace(**kwargs),
                        ReliabilityPolicy=SimpleNamespace(BEST_EFFORT=1, RELIABLE=2),
                        HistoryPolicy=SimpleNamespace(KEEP_LAST=1))
-    rclpy.time = module("rclpy.time", Time=SimpleNamespace)
+    rclpy.time = module("rclpy.time", Time=Time)
     for package, messages in (("std_msgs", {"String": String}),
-                              ("geometry_msgs", {"Vector3Stamped": SimpleNamespace}),
+                              ("geometry_msgs", {"Vector3Stamped": Vector3Stamped}),
                               ("sensor_msgs", {"JointState": SimpleNamespace, "Range": SimpleNamespace})):
         parent = module(package)
         parent.msg = module(package + ".msg", **messages)

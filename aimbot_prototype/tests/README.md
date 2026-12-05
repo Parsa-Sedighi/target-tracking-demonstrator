@@ -130,3 +130,43 @@ publisher received SEARCHING within 0.040 ms of the loss transition, and settled
 gimbal drift stayed below 0.012 degrees. These are in-process simulator measurements,
 not ROS transport or physical gimbal performance. See [the recorded result](uc09_preliminary_result.json)
 for individual cases and untested integration limits.
+
+## UC-23 camera-rate pointing errors — PROJECT23-61
+
+**Preliminary mock tests. Physical cameras/gimbals, Jetson timing and real ROS 2
+DDS delivery are untested.** Run from `aimbot_prototype` in its Python environment:
+
+```powershell
+python -m pytest tests/test_pointing_error_rate.py -q -o junit_family=legacy --junitxml=uc23.xml
+```
+
+The tests feed textured frames into the existing micro tracker, then exercise the
+engine's Kalman filter, controller and ROS bridge. Deterministic 30/60/130 Hz cases
+check one error per accepted frame, original capture timestamps, radians and
+normalized coordinates (+right/+up). ROS API spies check the existing depth-one,
+best-effort publishers; they do not simulate an executor or transport delivery.
+
+Live simulator cases run 30/60 Hz cameras with the macro detector capped at 10 Hz,
+in both angle and rate control. They measure capture and offset rates, require at
+least 90% frame coverage and 80% of the requested rate, then stop the capture thread
+and verify hold. Those tolerances allow host scheduling variation and are mock
+regression checks, not hardware performance requirements. Rejected measurements or
+overloaded processing can reduce output rate; the latest frame takes priority over
+building a backlog. The controller keeps its separate 100 Hz prediction loop.
+
+`control.max_measurement_age_s` defaults to **0.12 seconds**. The controller holds
+when the last accepted measurement expires, even if external rate commands keep
+arriving. Fresh accepted data allows tracking to resume. Duplicates, older frames,
+future timestamps, non-finite inputs and outliers cannot refresh that deadline.
+An external target referencing an evicted frame is discarded instead of receiving
+a newer frame's timestamp. Commands are checked again before sending so a target
+change or an expired/superseded measurement cannot send an old command.
+
+The deadline must be tuned against measured camera/processing/transport latency on
+the installed hardware. An external ROS controller must also enforce capture-age
+and silence timeouts: best-effort publication does not guarantee receipt. Bench
+acceptance should log frame IDs/capture stamps, subscriber arrival times and actual
+gimbal commands under load and during camera disconnect/reconnect.
+
+See [the recorded preliminary result](uc23_preliminary_result.json) for executed
+cases, measured rates, validation scope and remaining integration gaps.

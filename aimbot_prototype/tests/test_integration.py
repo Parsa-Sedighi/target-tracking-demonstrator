@@ -110,7 +110,8 @@ def test_estop_stops_motion_and_latches(tmp_path):
 
 
 def test_calibration_fixes_lidar_bias(tmp_path):
-    e = _engine(tmp_path, "card_walk")
+    # The default configuration no longer enables LiDAR; this test needs its simulator.
+    e = _engine(tmp_path, "card_walk", extra=["lidar.backend=sim"])
     try:
         time.sleep(1.0)
         # the sim LiDAR has a 2.5 cm bias; with nothing in the beam it sees the front wall at 20 ft

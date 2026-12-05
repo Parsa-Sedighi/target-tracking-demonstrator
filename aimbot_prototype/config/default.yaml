@@ -114,6 +114,7 @@ kalman:                      # TR-3: predict between frames, compensate latency
 control:
   source: internal           # internal reference controller | external (ECE node via ROS 2)
   rate_hz: 100               # PRD: 100 Hz heartbeat / control
+  max_measurement_age_s: 0.12 # UC-23: hold if the last accepted camera measurement is older (tune on hardware)
   mode: angle                # angle (fail-safe: gimbal holds if commands stop) | rate (PID + feed-forward)
   lead_ms: 45                # angle mode: transport + gimbal position-loop lag
   kp: 6.0                    # rate mode gains
