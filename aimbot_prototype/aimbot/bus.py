@@ -25,12 +25,11 @@ log = logging.getLogger(__name__)
 class Topics:
     STATE = "/aimbot/state"                      # 100 Hz heartbeat: system state machine
     TARGET_OFFSET = "/aimbot/target/offset"      # FR-08: normalised (dx, dy) + angular error, per frame
-    TARGET_ESTIMATE = "/aimbot/target/estimate"  # Kalman estimate (az, el, rates, range, xyz)
+    TARGET_ESTIMATE = "/aimbot/target/estimate"  # Kalman estimate (az, el, rates)
     DETECTIONS = "/aimbot/detections"            # macro (YOLO) detections with track IDs
     GIMBAL_STATE = "/aimbot/gimbal/state"        # measured pan/tilt (encoder feedback)
     GIMBAL_CMD = "/aimbot/gimbal/command"        # command sent to gimbal (angle or rate)
     GIMBAL_RATE_CMD_EXT = "/aimbot/gimbal/cmd_rate_external"  # rate command from an external (ECE) controller
-    LIDAR = "/aimbot/lidar/range"                # TF02-Pro range
     EVENTS = "/aimbot/events"                    # state changes, operator commands, faults
     OCR = "/aimbot/ocr"                          # OCR results
     OPERATOR_CMD = "/aimbot/operator/command"    # commands from GUI / gateway / ROS

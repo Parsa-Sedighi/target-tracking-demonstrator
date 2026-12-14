@@ -17,48 +17,8 @@ from aimbot.gimbal.esp32_bridge import E2J_GIMBAL, FrameParser, crc16_ccitt, enc
 from aimbot.gimbal.mavlink_gremsy import euler_to_quat, quat_to_euler
 from aimbot.perception.association import Associator, TargetSelector
 from aimbot.perception.geometry import Intrinsics, iou, pixel_to_azel, world_to_pixel
-from aimbot.sensors.lidar import TF02Parser, decode_reading, encode_frame
 from aimbot.state_machine import ESTOP, IDLE, LOST, SEARCHING, TRACKING, StateMachine
 from aimbot.types import Detection, GimbalState
-
-
-# ---------------------------------------------------------------- LiDAR (AIM-113/114)
-def test_tf02_frame_roundtrip():
-    p = TF02Parser()
-    out = p.feed(encode_frame(1234, 800, 41.0))
-    assert out == [(1234, 800, int(round((41.0 + 256) * 8)))]
-    rd = decode_reading(0.0, *out[0])
-    assert rd.valid and abs(rd.distance_m - 12.34) < 1e-9 and abs(rd.temp_c - 41.0) < 0.2
-
-
-def test_tf02_zero_drop_with_checksum_rejection():
-    """100 s at 100 Hz, 2 % corrupted frames, random chunking: every good frame decoded, every bad one rejected."""
-    rng = random.Random(0)
-    p = TF02Parser()
-    stream, good = bytearray(), 0
-    for i in range(10000):
-        f = bytearray(encode_frame(100 + i % 400, 1000, 35))
-        if rng.random() < 0.02:
-            f[rng.randrange(2, 9)] ^= 0x5A
-        else:
-            good += 1
-        if rng.random() < 0.01:
-            stream += b"\x59\x00\x59"  # junk that looks like a header
-        stream += f
-    out = []
-    i = 0
-    while i < len(stream):
-        n = rng.randint(1, 64)
-        out += p.feed(bytes(stream[i:i + n]))
-        i += n
-    assert len(out) == good
-    assert p.checksum_errors > 0
-
-
-def test_tf02_unreliable_and_saturated():
-    assert not decode_reading(0, 4500, 30, 2300).valid      # strength < 60 -> Dist 4500
-    assert not decode_reading(0, 0, 65535, 2300).valid      # saturated
-    assert decode_reading(0, 300, 61, 2300).valid
 
 
 # ---------------------------------------------------------------- geometry

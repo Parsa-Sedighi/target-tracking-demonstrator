@@ -17,7 +17,11 @@ from pathlib import Path
 
 import numpy as np
 
-from aimbot.uc19_session_export import FrameRecord, export_session
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "ui_stack" / "src" / "display_gui"))  # where uc19_session_export.py lives
+from uc19_session_export import FrameRecord, export_session
 
 ES_09_1 = [
     "timestamp_ns", "pan_measured_deg", "tilt_measured_deg", "pan_commanded_deg",

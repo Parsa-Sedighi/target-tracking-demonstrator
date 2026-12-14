@@ -17,7 +17,12 @@ import time
 
 import numpy as np
 
-from aimbot.uc18_external_tracker import ExternalTrackerBridge, GimbalState, load_external_tracker
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "perception_stack" / "detection_tracking"))  # where uc18_external_tracker.py lives
+from uc18_external_tracker import ExternalTrackerBridge, GimbalState, load_external_tracker
 
 WIDTH, HEIGHT, FPS = 640, 480, 30
 PX_PER_DEG = 31.0 * WIDTH / 1936
@@ -57,7 +62,7 @@ def _frame(target_az, target_el, gimbal):
 def test_gimbal_follows_an_external_tracker_with_p95_latency_under_100_ms():
     control = GimbalControlLoop()
     source_before = inspect.getsource(GimbalControlLoop)
-    tracker = load_external_tracker("aimbot.uc18_external_tracker:BrightestPointTracker")
+    tracker = load_external_tracker("uc18_external_tracker:BrightestPointTracker")
     bridge = ExternalTrackerBridge(tracker, control)
 
     errors = []
@@ -82,7 +87,7 @@ def test_gimbal_follows_an_external_tracker_with_p95_latency_under_100_ms():
 
 
 def test_bad_tracker_spec_is_rejected_with_a_clear_error():
-    for spec in ("no_colon_here", "aimbot.uc18_external_tracker:"):
+    for spec in ("no_colon_here", "uc18_external_tracker:"):
         try:
             load_external_tracker(spec)
         except ValueError:
@@ -93,7 +98,7 @@ def test_bad_tracker_spec_is_rejected_with_a_clear_error():
 def test_low_confidence_output_is_not_published():
     class Unsure:
         def process(self, frame, gimbal):
-            from aimbot.uc18_external_tracker import TargetPosition
+            from uc18_external_tracker import TargetPosition
             return TargetPosition(10, 10, confidence=0.1)
 
     control = GimbalControlLoop()

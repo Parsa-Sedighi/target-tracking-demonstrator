@@ -45,6 +45,7 @@ class VideoWidget(QWidget):
         self._drag_start: Optional[QPointF] = None
         self._drag_now: Optional[QPointF] = None
         self.aim_mode = False
+        self.aim_text = "CLICK THE NEW AIM POINT"
         self.render_ms = 0.0
         self.display_fps = 0.0
         self._fps_n = 0
@@ -172,7 +173,7 @@ class VideoWidget(QWidget):
             r = self._rect_norm(d["bbox"])
             p.drawRect(r)
             self._label(p, r.x(), r.y(), f"{d['cls']} #{d['tid']} {d['conf']:.2f}", col)
-        # aim point (boresight / LiDAR axis) + LiDAR beam footprint
+        # aim point (boresight / laser spot)
         aim = ov.get("aim")
         if aim:
             c = self._from_norm(*aim)
@@ -183,10 +184,9 @@ class VideoWidget(QWidget):
             p.drawLine(QPointF(c.x() + 4, c.y()), QPointF(c.x() + L, c.y()))
             p.drawLine(QPointF(c.x(), c.y() - L), QPointF(c.x(), c.y() - 4))
             p.drawLine(QPointF(c.x(), c.y() + 4), QPointF(c.x(), c.y() + L))
-            br = ov.get("beam_r", 0) * self._target.width()
-            if br > 3:
-                p.setPen(QPen(QColor(255, 80, 80, 170), 1, Qt.PenStyle.DashLine))
-                p.drawEllipse(c, br, br)
+            if ov.get("laser_on"):
+                p.setPen(QPen(QColor(255, 60, 60, 220), 1.5))
+                p.drawEllipse(c, 7, 7)
         # predicted target position (Kalman)
         if ov.get("pred"):
             c = self._from_norm(*ov["pred"])
@@ -223,8 +223,10 @@ class VideoWidget(QWidget):
         if tel.get("err_az_deg"):
             e = math.hypot(float(tel["err_az_deg"]), float(tel["err_el_deg"]))
             lines.append(f"err {e:5.2f} deg   jitter {jit.get('jitter_dia_in_20ft', float('nan')):4.2f} in @20ft")
-        if tel.get("range_m"):
-            lines.append(f"range {float(tel['range_m']):6.2f} m {'(on target)' if tel.get('range_on_target') == 1 else ''}")
+        if (s.get("laser") or {}).get("on"):
+            lines.append("LASER ON")
+        if (s.get("stow") or {}).get("state") == "moving":
+            lines.append("STOWING - unwinding pan to 0, levelling")
         x0, y0 = self._target.x() + 8, self._target.y() + 8
         p.fillRect(QRectF(x0 - 4, y0 - 2, 330, 16 * len(lines) + 6), QColor(0, 0, 0, 140))
         for i, ln in enumerate(lines):
@@ -241,7 +243,7 @@ class VideoWidget(QWidget):
         elif state == "SEARCHING" and (s.get("state") or {}).get("reacquire_remaining_s") is not None:
             banner = (f"RE-ACQUIRING  {s['state']['reacquire_remaining_s']:.1f} s", QColor(240, 180, 30))
         elif self.aim_mode:
-            banner = ("CLICK THE POINT THE LiDAR / LASER IS AIMED AT", QColor(170, 120, 255))
+            banner = (self.aim_text, QColor(170, 120, 255))
         if banner:
             bf = QFont("Segoe UI", 16, QFont.Weight.Bold)
             p.setFont(bf)

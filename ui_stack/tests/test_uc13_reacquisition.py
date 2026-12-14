@@ -12,7 +12,12 @@ as distractors. Time is simulated, so the test is deterministic and fast.
 import math
 import random
 
-from aimbot.uc13_reacquisition import Candidate, ReacquisitionManager, State, TargetSignature
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "perception_stack" / "detection_tracking"))  # where uc13_reacquisition.py lives
+from uc13_reacquisition import Candidate, ReacquisitionManager, State, TargetSignature
 
 DETECTOR_HZ = 15
 DT = 1 / DETECTOR_HZ

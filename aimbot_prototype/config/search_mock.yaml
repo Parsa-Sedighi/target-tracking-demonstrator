@@ -9,7 +9,7 @@ camera:
   active: vis
 gimbal:
   backend: sim
-lidar:
+laser:
   backend: sim
 detector:
   backend: sim_truth

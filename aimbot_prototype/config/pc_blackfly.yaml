@@ -6,7 +6,7 @@ extends: jetson_hw.yaml
 
 gimbal:
   backend: none
-lidar:
+laser:
   backend: none
 detector:
   model: models/aimbot_yolo26n.pt   # .pt on the PC (TensorRT .engine files are built per device)

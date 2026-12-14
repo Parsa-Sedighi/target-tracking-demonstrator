@@ -21,11 +21,184 @@ HuskyLens2 - https://www.dfrobot.com/huskylens/huskylens2
 | Area | State |
 | --- | --- |
 | `aimbot_prototype/` | Working end-to-end prototype on a PC (simulator, webcam or video file), with a trained YOLO26 model. |
-| `ui_stack/` | Operator UI with live video, detection overlays, target selection and camera switching; runs with demo detections or an RF-DETR model. |
+| `ui_stack/` | Operator UI with live video, detection overlays, target selection, camera switching and a STOW button (simulated gimbal and laser); runs with demo detections or an RF-DETR model. |
 | `ros2_ws/src/` | Early Python modules: RF-DETR training/inference, state machine, camera source, telemetry logger, OCR. These are not yet packaged as ROS 2 nodes. |
 | `firmware/` | Not started (folders only). |
 
 Folders with no code yet keep a `placeholder.txt` file so Git preserves them.
+
+## Running the prototype
+
+The prototype is the **AimBot tracking pipeline** in [`aimbot_prototype/`](aimbot_prototype/): YOLO26
+drone detection, tracking, Kalman prediction and gimbal control, with Stow, laser calibration and a
+built-in simulator. It runs on an ordinary PC and needs no project hardware, GPU or camera. It
+includes a trained model and a drone video, `Drone2.mp4`, to run it on.
+
+These steps were tested on Windows 11 with Python 3.11, starting from a fresh clone and fresh
+virtual environments, with the CPU build of PyTorch.
+
+**Prerequisites:**
+- **Python 3.11** (64-bit) from [python.org](https://www.python.org/downloads/). Other 3.10–3.13
+  versions should work but were not tested.
+- **Git**.
+- About **3 GB** of free disk space: 2 GB for the prototype, 1 GB for the use-case tests.
+- Internet access during the install and the first run.
+
+**Get the code:**
+
+```bash
+git clone https://github.com/Parsa-Sedighi/target-tracking-demonstrator.git
+cd target-tracking-demonstrator
+```
+
+On Windows, if PowerShell says running scripts is disabled when you activate a virtual environment
+("venv"), see [Windows](#windows) below.
+
+More detail, including troubleshooting and other ways to run, is in
+[`aimbot_prototype/README.md`](aimbot_prototype/README.md#quick-start-reproduce-the-prototype).
+
+**1. Create the venv** inside `aimbot_prototype/`, starting from the repository root.
+
+Windows (PowerShell):
+
+```powershell
+cd aimbot_prototype
+py -3.11 -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+```
+
+macOS / Linux:
+
+```bash
+cd aimbot_prototype
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+```
+
+**2. Install the packages.** Install PyTorch first, using only one of the three lines, then the
+rest:
+
+```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu    # Windows/Linux, no NVIDIA GPU
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128  # ...or with an NVIDIA GPU
+pip install torch torchvision                                                     # ...or on macOS
+pip install -r requirements.txt
+```
+
+**3. Run the trained YOLO26 model on the drone video** (from `aimbot_prototype/`):
+
+```bash
+python -m aimbot -c webcam --video ../Drone2.mp4 --target drone --auto-start
+```
+
+A window opens and plays `Drone2.mp4` in a loop through the trained model
+(`models/aimbot_yolo26n.pt`). The tracker locks onto the drone within about a second: the state
+changes to **TRACKING** and the drone is boxed. No gimbal is attached in this configuration, so
+gimbal commands are only shown on screen. With the CPU build of PyTorch, detection runs at about
+14 Hz on the test PC, against up to 30 Hz on a GPU.
+
+**4. Run the simulator** (from `aimbot_prototype/`):
+
+```bash
+python -m aimbot
+```
+
+A window opens with a simulated drone, index card, tennis ball and hand moving in a room, seen by a
+simulated camera on a simulated gimbal.
+
+1. Press **Start tracking**. The state changes to **TRACKING**, and the simulated gimbal turns to
+   keep the drone at the aim point.
+2. Press **STOW (S)**. Tracking stops, the laser switches off and the gimbal returns to level and
+   forward, with pan unwound to 0.
+3. Optionally, try **Laser OFF/ON (L)**, **E-STOP (Esc)** then **Reset E-stop / fault**, and
+   **Calibrate with laser** (with tracking stopped).
+
+**5. Run the automated tests** (from `aimbot_prototype/`):
+
+```bash
+python -m pytest
+```
+
+Expected: the tests that don't open a window gave **114 passed, 1 skipped** in about 1.5 minutes;
+the GUI tests add 29 more. The real-time simulator tests depend on timing, so run them on an
+otherwise idle computer. One test is known to be flaky:
+`tests/test_integration.py::test_reacquire_after_occlusion` depends on real-time timing and fails
+in roughly 1 run in 5. If it is the only failure, rerun it on its own with
+`python -m pytest tests/test_integration.py::test_reacquire_after_occlusion`.
+
+**If no window opens** and you see `DLL load failed while importing sip: An Application Control
+policy has blocked this file`, Windows Smart App Control is blocking PyQt6. The same runs work
+without a window:
+
+```bash
+python -m aimbot -c webcam --video ../Drone2.mp4 --target drone --auto-start --headless --no-gateway --duration 20
+python -m aimbot --headless --no-gateway --auto-start --duration 20
+```
+
+They print the tracking state once a second and stop after 20 seconds.
+
+When you are done, run `deactivate` and `cd ..` to return to the repository root.
+
+## Use-case tests
+
+Each use case has automated acceptance tests. They run against simulated or injected inputs: no
+hardware is needed, and none of them proves real-hardware performance.
+
+**Setup (once).** UC-07, UC-09 and the prototype's Stow tests run in the prototype's venv, from
+`aimbot_prototype/` (see [Running the prototype](#running-the-prototype)). The other use cases live in
+`ros2_ws/` and `ui_stack/`. They use a second venv in the repository root, because they need
+different Qt and OpenCV packages (PySide6 and `opencv-python-headless`), which conflict with the
+prototype's. From the repository root:
+
+```powershell
+py -3.11 -m venv .venv                      # macOS / Linux: python3.11 -m venv .venv
+.venv\Scripts\Activate.ps1                  # macOS / Linux: source .venv/bin/activate
+python -m pip install -r ui_stack/requirements.txt pytest
+```
+
+**Run.** One command per use case, with the expected result. Add `-p no:cacheprovider` to any
+command to avoid creating `.pytest_cache` folders.
+
+| Use case | Run from (venv) | Command | Expected |
+| --- | --- | --- | --- |
+| UC-07 Laser calibration | `aimbot_prototype/` (prototype) | `python -m pytest tests/test_calibration.py` | 21 passed |
+| UC-09 Search mode on target loss | `aimbot_prototype/` (prototype) | `python -m pytest tests/test_search_mode.py` | 21 passed |
+| Stow (AimBot prototype) | `aimbot_prototype/` (prototype) | `python -m pytest tests/test_stow.py` | 8 passed |
+| UC-10 Camera swap | repository root | `python -m pytest ros2_ws/src/integration_stack/sensor_interface/test_camera_source.py ui_stack/tests/test_camera_swap.py` | 28 passed |
+| UC-11 Click to designate any object | repository root | `python -m pytest ui_stack/tests/test_uc11_click_designate.py` | 3 passed |
+| UC-12 Keep the chosen target when paths cross | repository root | `python -m pytest ui_stack/tests/test_uc12_target_retention.py` | 3 passed |
+| UC-13 Reacquire after a brief blockage | repository root | `python -m pytest ui_stack/tests/test_uc13_reacquisition.py` | 3 passed |
+| UC-14 Halt stops all gimbal motion | repository root | `python -m pytest ui_stack/tests/test_uc14_halt.py` | 2 passed (see the note below) |
+| UC-15 Manual jog within travel limits | repository root | `python -m pytest ros2_ws/src/perception_stack/detection_tracking/test_uc15_manual_jog.py` | 13 passed |
+| UC-16 Startup self-test | repository root | `python -m pytest ui_stack/tests/test_uc16_self_test.py` | 4 passed |
+| UC-17 Save the session and shut down safely | repository root | `python -m pytest ui_stack/tests/test_uc17_save_shutdown.py` | 3 passed |
+| UC-18 Run an external tracking program | repository root | `python -m pytest ui_stack/tests/test_uc18_external_tracker.py` | 3 passed |
+| UC-19 Review a recorded session outside AimBot | repository root | `python -m pytest ui_stack/tests/test_uc19_session_export.py` | 2 passed |
+| UC-20 Warn before storage runs out | repository root | `python -m pytest ros2_ws/src/operator_stack/test_uc20_storage_monitor.py` | 3 passed |
+| Stow (operator UI) | repository root | `python -m pytest ui_stack/tests/test_stow.py` | 11 passed |
+
+To run everything from the repository root in one go (UC-10 to UC-20 and the operator UI's Stow;
+78 tests, about 30 seconds):
+
+```bash
+python -m pytest ros2_ws/src/integration_stack/sensor_interface/test_camera_source.py ui_stack/tests ros2_ws/src/perception_stack/detection_tracking/test_uc15_manual_jog.py ros2_ws/src/operator_stack/test_uc20_storage_monitor.py
+```
+
+**Notes:**
+- **UC-14 on Windows:** `test_halt_zeroes_commands_within_100_ms_and_motion_resumes_only_after_start`
+  can fail with `motion resumed while halted`. The cause is the test's own timestamps, not the
+  halt gate. On Windows, `time.monotonic()` advances in 15.6 ms steps, so a command sent just
+  *before* Halt can get the same timestamp as the Halt press and be counted as "after" it. In 20
+  repeated runs, the gate never sent a nonzero command after Halt, while the timestamp check
+  flagged one in 15.
+- **UC-07 and the prototype's Stow tests** open the prototype's GUI offscreen, so they need PyQt6 to
+  load (see the Smart App Control note in [Running the prototype](#running-the-prototype)).
+- The operator UI used by the UC-10 and Stow tests can be opened with
+  `python ui_stack/run_ui.py --demo` (from the repository root, in the use-case venv). It shows
+  simulated detections, a click-to-select target, Start/Stop tracking and a **STOW** button
+  driving a simulated gimbal.
 
 ## Setting up a Python virtual environment
 
@@ -104,7 +277,7 @@ The project has two drone detectors. They live in different folders and use **se
 | | YOLO26n | RF-DETR Nano |
 | --- | --- | --- |
 | Code | [`aimbot_prototype/`](aimbot_prototype/) | [`rf_detr.py`](ros2_ws/src/perception_stack/detection_tracking/rf_detr.py) |
-| Status | **Trained model included**: `aimbot_prototype/models/aimbot_yolo26n.pt` | Training and inference code ready; **no trained model yet** |
+| Status | **Trained model included**: `aimbot_prototype/models/aimbot_yolo26n.pt` | Trained on the UAV dataset; the checkpoint is **not in the repository** (116 MB, `runs/` is ignored by Git) |
 | Classes | drone, bird, airplane, helicopter | drone |
 | Venv | `aimbot_prototype/.venv` (Python 3.11–3.13) | repo-root `.venv` (Python 3.10+) |
 | Licence | Ultralytics YOLO: AGPL-3.0 | RF-DETR: Apache-2.0 |
@@ -113,34 +286,7 @@ The project has two drone detectors. They live in different folders and use **se
 
 A standalone prototype of the whole tracking pipeline (camera, YOLO26 detection, tracker, Kalman prediction, gimbal control, operator GUI, logging, simulator). Run everything from the `aimbot_prototype/` folder. Full details are in [`aimbot_prototype/README.md`](aimbot_prototype/README.md).
 
-**Setup (once).** Install PyTorch first, then the rest:
-
-```bash
-cd aimbot_prototype
-python3.11 -m venv .venv                 # Windows: py -3.13 -m venv .venv
-source .venv/bin/activate                # Windows: .venv\Scripts\activate
-
-# NVIDIA GPU (Windows/Linux):
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-# macOS or CPU only:
-pip install torch torchvision
-
-pip install -r requirements.txt
-```
-
-Reading index cards (OCR) also needs the Tesseract program.
-
-**Run:**
-
-```bash
-python -m aimbot                                       # simulator; press Start tracking
-python -m aimbot -c webcam                             # trained YOLO26 on your webcam (no gimbal)
-python -m aimbot -c webcam --video path/to/clip.mp4 --target drone --auto-start   # on a video file
-python3 -m aimbot -c jetson_headless --headless        # on the Jetson with the hardware
-python -m aimbot --connect <jetson-ip>                 # GUI on the laptop, driving the Jetson
-```
-
-Use any drone video you have for `--video`; none is included in the repo. Run the app once with internet access so the stock COCO `yolo26n.pt` (used for ball / phone / person) downloads.
+**Setup and run:** follow [Running the prototype](#running-the-prototype) above, or the [quick start](aimbot_prototype/README.md#quick-start-reproduce-the-prototype) in `aimbot_prototype/README.md`. In short, from `aimbot_prototype/` in its own venv: install PyTorch, then `pip install -r requirements.txt`, then `python -m aimbot` (simulator) or `python -m aimbot -c webcam --video ../Drone2.mp4 --target drone --auto-start` (trained YOLO26 on the included drone video).
 
 **Retrain:** `python tools/train_yolo26.py --data <dataset.yaml>` (add `--quick` for a short pipeline check).
 
@@ -189,7 +335,7 @@ python ui_stack/run_ui.py --model path/to/checkpoint.pth    # a specific checkpo
 python ui_stack/run_ui.py --demo                            # fake detections, no model needed
 ```
 
-**Status:** the full train → checkpoint → predict pipeline has been tested on synthetic data (COCO format). Dataset checks and subset creation have been tested on YOLO format. A training run on the real UAV dataset has not been done yet, so there are no accuracy numbers for RF-DETR.
+**Status:** the full train → checkpoint → predict pipeline has been tested on synthetic data (COCO format). Dataset checks and subset creation have been tested on YOLO format. A training run on the real UAV dataset was done on November 5, 2026 (`runs/rfdetr_nano/`, kept out of Git); its accuracy numbers are not written up here yet.
 
 ## Folder layout
 

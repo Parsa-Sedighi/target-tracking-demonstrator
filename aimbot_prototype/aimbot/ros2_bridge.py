@@ -8,9 +8,8 @@ Published (all stamps = frame capture / measurement time, mapped to ROS time)
   /aimbot/state                  std_msgs/String (JSON)          immediate transitions + 100 Hz heartbeat
   /aimbot/target/offset          geometry_msgs/Vector3Stamped    x=err_az, y=err_el [rad], z=match score
   /aimbot/target/offset_norm     geometry_msgs/Vector3Stamped    x=dx, y=dy  (FR-08, [-1,1], +right/+up)
-  /aimbot/target/estimate        geometry_msgs/Vector3Stamped    x=az, y=el [rad], z=range [m] (NaN if none)
+  /aimbot/target/estimate        geometry_msgs/Vector3Stamped    x=az, y=el [rad], z=NaN (no range sensor)
   /aimbot/gimbal/joint_states    sensor_msgs/JointState          pan, tilt position [rad] / velocity [rad/s]
-  /aimbot/lidar/range            sensor_msgs/Range               TF02-Pro distance
   /aimbot/detections, /aimbot/events, /aimbot/ocr   std_msgs/String (JSON)
 Subscribed
   /aimbot/gimbal/cmd_rate_external  geometry_msgs/Vector3Stamped x=pan rate, y=tilt rate [rad/s]
@@ -55,14 +54,14 @@ class Ros2Bridge:
         from geometry_msgs.msg import Vector3Stamped
         from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
         from rclpy.time import Time
-        from sensor_msgs.msg import JointState, Range
+        from sensor_msgs.msg import JointState
         from std_msgs.msg import String
 
         self.rclpy = rclpy
         self.Time = Time
         self.engine = engine
         self.cfg = cfg
-        self.M = {"String": String, "V3": Vector3Stamped, "JointState": JointState, "Range": Range}
+        self.M = {"String": String, "V3": Vector3Stamped, "JointState": JointState}
         if not rclpy.ok():
             rclpy.init(args=None)
         ns = str(cfg.get("namespace", "") or "")
@@ -75,7 +74,6 @@ class Ros2Bridge:
         self.p_offn = P(Vector3Stamped, "aimbot/target/offset_norm", fast)
         self.p_est = P(Vector3Stamped, "aimbot/target/estimate", fast)
         self.p_js = P(JointState, "aimbot/gimbal/joint_states", fast)
-        self.p_rng = P(Range, "aimbot/lidar/range", fast)
         self.p_det = P(String, "aimbot/detections", rel)
         self.p_evt = P(String, "aimbot/events", rel)
         self.p_ocr = P(String, "aimbot/ocr", rel)
@@ -121,8 +119,7 @@ class Ros2Bridge:
                 self.p_off.publish(self._v3(msg["t_capture"], msg["err_az_rad"], msg["err_el_rad"], msg.get("score", 0.0)))
                 self.p_offn.publish(self._v3(msg["t_capture"], msg["dx"], msg["dy"], 0.0))
             elif topic == Topics.TARGET_ESTIMATE:
-                r = msg.get("range_m")
-                self.p_est.publish(self._v3(msg["t"], msg["az_rad"], msg["el_rad"], math.nan if r is None else r, "aimbot_base"))
+                self.p_est.publish(self._v3(msg["t"], msg["az_rad"], msg["el_rad"], math.nan, "aimbot_base"))
             elif topic == Topics.GIMBAL_STATE:
                 js = self.M["JointState"]()
                 js.header.stamp = self._stamp(msg.t if msg.t > 0 else clock.now())
@@ -130,16 +127,6 @@ class Ros2Bridge:
                 js.position = [float(msg.pan), float(msg.tilt)]
                 js.velocity = [float(msg.pan_rate), float(msg.tilt_rate)]
                 self.p_js.publish(js)
-            elif topic == Topics.LIDAR:
-                R = self.M["Range"]
-                rg = R()
-                rg.header.stamp = self._stamp(msg.t)
-                rg.header.frame_id = "aimbot_lidar"
-                rg.radiation_type = R.INFRARED
-                rg.field_of_view = math.radians(3.0)
-                rg.min_range, rg.max_range = 0.1, 40.0
-                rg.range = float(msg.distance_m) if msg.valid else math.inf
-                self.p_rng.publish(rg)
             elif topic == Topics.DETECTIONS:
                 self.p_det.publish(self._string(msg))
             elif topic == Topics.EVENTS:
@@ -162,7 +149,7 @@ class Ros2Bridge:
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> None:
-        for tp in (Topics.STATE, Topics.TARGET_OFFSET, Topics.TARGET_ESTIMATE, Topics.GIMBAL_STATE, Topics.LIDAR,
+        for tp in (Topics.STATE, Topics.TARGET_OFFSET, Topics.TARGET_ESTIMATE, Topics.GIMBAL_STATE,
                    Topics.DETECTIONS, Topics.EVENTS, Topics.OCR):
             self._unsubs.append(self.engine.bus.subscribe(tp, self._on_bus))
         from rclpy.executors import SingleThreadedExecutor

@@ -109,11 +109,10 @@ def test_estop_stops_motion_and_latches(tmp_path):
         e.shutdown()
 
 
-def test_calibration_fixes_lidar_bias(tmp_path):
+def test_laser_calibration_sets_aim_point_on_laser_spot(tmp_path):
     e = _engine(tmp_path, "card_walk")
     try:
         time.sleep(1.0)
-        # the sim LiDAR has a 2.5 cm bias; with nothing in the beam it sees the front wall at 20 ft
         e.command({"cmd": "calibrate", "distance_m": 6.096})
         t_end = time.time() + 12
         while time.time() < t_end and e.sm.state != "IDLE":
@@ -121,12 +120,14 @@ def test_calibration_fixes_lidar_bias(tmp_path):
         time.sleep(0.2)
         res = e.calib_result
         assert res.get("ok"), res
-        step = [s for s in res["steps"] if s["step"] == "lidar range offset"][0]
-        assert step["residual_in"] <= 2.0                                 # UC-7: +-2 in
-        assert json.loads((tmp_path / "calib.json").read_text())["range_offset_m"] < 0
+        step = [s for s in res["steps"] if s["step"] == "laser spot"][0]
+        assert step["method"] == "auto"
+        # the simulated laser sits 18 px right / 11 px up of the image centre (laser.sim_offset_px)
+        assert math.dist(e._aim_px(), (e.intr.cx + 18, e.intr.cy - 11)) <= 1.5        # UC-7
+        assert not e.laser.is_on
+        assert "boresight_px" in json.loads((tmp_path / "calib.json").read_text())
     finally:
         e.shutdown()
-
 
 def test_click_to_track_unclassified_region(tmp_path):
     e = _engine(tmp_path, "card_walk", extra=["detector.enabled=false"])

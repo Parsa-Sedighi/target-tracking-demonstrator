@@ -1,8 +1,8 @@
 """Jetson <-> ESP32-S3 supervisory bridge (proposed protocol v0, see docs/ICD.md section 4).
 
 Final architecture from the part list: Jetson --USB serial--> ESP32-S3 carrier PCB
---3.3 V UART/MAVLink--> Gremsy Mio, and TF02-Pro --UART--> ESP32. The ESP32 only
-validates/forwards commands, reports LiDAR + power + faults, and runs a watchdog
+--3.3 V UART/MAVLink--> Gremsy Mio. The ESP32 only validates/forwards commands,
+reports power + faults, and runs a watchdog
 (stop all motion if the Jetson goes quiet for > 500 ms, ES-11.3).
 
 Frame:  A5 5A | type u8 | seq u8 | len u8 | payload[len] | crc16 u16 LE
@@ -35,9 +35,8 @@ J2E_HOME = 0x13        # -
 J2E_ESTOP = 0x20       # -
 J2E_CLEAR_ESTOP = 0x21  # -
 # ESP32 -> Jetson
-E2J_HEARTBEAT = 0x81   # <I H   t_ms, status bits (0 gimbal link, 1 lidar ok, 2 hw e-stop, 3 watchdog tripped)
+E2J_HEARTBEAT = 0x81   # <I H   t_ms, status bits (0 gimbal link, 1 reserved, 2 hw e-stop, 3 watchdog tripped)
 E2J_GIMBAL = 0x90      # <I i i i B  t_ms, pan_cdeg, tilt_cdeg, roll_cdeg, flags (bit0 motors on)
-E2J_LIDAR = 0xA0       # <I H H H    t_ms, dist_cm, strength, temp_raw
 E2J_POWER = 0xB0       # <I H H H    t_ms, bus_mV, gimbal_mA, fault bits
 E2J_ACK = 0xF0         # <B B B      acked_type, acked_seq, result (0 ok)
 E2J_FAULT = 0xF1       # <I H        t_ms, fault code
@@ -94,7 +93,7 @@ class FrameParser:
 
 
 class Esp32Link:
-    """Shared serial link (one per port) used by the gimbal and LiDAR backends."""
+    """Shared serial link (one per port) used by the gimbal backend."""
 
     _registry: dict[str, "Esp32Link"] = {}
     _reg_lock = threading.Lock()

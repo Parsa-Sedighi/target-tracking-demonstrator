@@ -11,7 +11,12 @@ it randomly misses 5% of detections throughout.
 import math
 import random
 
-from aimbot.uc12_target_retention import Detection, SelectedTargetTracker
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "perception_stack"))  # where uc12_target_retention.py lives
+from uc12_target_retention import Detection, SelectedTargetTracker
 
 DETECTOR_HZ = 15
 TRIALS = 20

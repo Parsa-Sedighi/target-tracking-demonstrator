@@ -23,7 +23,7 @@ from typing import Callable, Optional
 import cv2
 import numpy as np
 
-from ..perception.geometry import Intrinsics, azel_to_dir, world_to_pixel
+from ..perception.geometry import Intrinsics, world_to_pixel
 
 FT = 0.3048
 G = 9.81
@@ -231,7 +231,7 @@ SCENARIOS = ["mixed", "drone_lateral", "ball_drop", "card_walk", "crossing", "oc
 
 # --------------------------------------------------------------------------- world
 class SimWorld:
-    """Renders camera frames for given gimbal angles and answers LiDAR range queries."""
+    """Renders camera frames for given gimbal angles (plus the aiming laser spot when it is on)."""
 
     PANO_PPD = 8.0          # background panorama pixels per degree
     EL_MIN, EL_MAX = -80.0, 115.0
@@ -250,6 +250,9 @@ class SimWorld:
         self._pano = self._make_panorama(seed)
         self._noise = self._make_noise_bank()
         self._noise_i = 0
+        # aiming laser, fixed to the camera: the spot sits at a fixed pixel offset from the image centre
+        self.laser_on = False
+        self.laser_offset_px = (0.0, 0.0)
         self.set_scenario(scenario)
 
     # ---- scenario
@@ -427,6 +430,10 @@ class SimWorld:
                 poly = obj[0]
                 cv2.fillConvexPoly(img, (poly * 16).astype(np.int32), obj[2].color, cv2.LINE_AA, shift=4)
                 cv2.polylines(img, [(poly * 16).astype(np.int32)], True, (50, 60, 75), 2, cv2.LINE_AA, shift=4)
+        if self.laser_on:
+            c = (int(round((intr.cx + self.laser_offset_px[0]) * 16)), int(round((intr.cy + self.laser_offset_px[1]) * 16)))
+            cv2.circle(img, c, 5 * 16, (70, 70, 235), -1, cv2.LINE_AA, shift=4)     # red halo
+            cv2.circle(img, c, 2 * 16, (190, 190, 255), -1, cv2.LINE_AA, shift=4)   # bright core
         if self._noise:
             pos, neg = self._noise[self._noise_i % len(self._noise)]
             self._noise_i += 1
@@ -471,59 +478,3 @@ class SimWorld:
             if p is not None:
                 out.append({"id": tg.tid, "cls": tg.cls, "pos": p})
         return out
-
-    def range_along(self, t: float, pan: float, tilt: float, beam_half_deg: float = 1.5) -> float:
-        """Distance the LiDAR (on the boresight, 3 deg beam) would report, metres."""
-        d = azel_to_dir(pan, tilt)
-        best = self._room_distance(d)
-        ts = self.scene_time(t)
-        for tg in self.targets:
-            p = tg.position(ts)
-            if p is None:
-                continue
-            if tg.planar:
-                # Intersect the beam centre with the board face. Do not subtract the board's
-                # radius: its face (not its centre minus half its width) is the reference distance.
-                if d[0] > 1e-9:
-                    hit = p[0] / d[0]
-                    if (hit > 0 and abs(hit * d[1] - p[1]) <= tg.size_m / 2
-                            and abs(hit * d[2] - p[2]) <= tg.size_m * tg.aspect / 2):
-                        best = min(best, hit)
-                continue
-            dist = float(np.linalg.norm(p))
-            ang = math.acos(float(np.clip(np.dot(d, p / dist), -1, 1)))
-            ang_radius = math.atan2(tg.size_m / 2.0, dist)
-            if ang <= math.radians(beam_half_deg) + ang_radius * 0.8:
-                best = min(best, dist - tg.size_m / 2.0)
-        for oc in self.occluders:
-            # ray vs vertical cylinder (2-D in xy)
-            dx, dy = d[0], d[1]
-            a = dx * dx + dy * dy
-            if a < 1e-9:
-                continue
-            b = -2 * (dx * oc.x + dy * oc.y)
-            c = oc.x ** 2 + oc.y ** 2 - oc.r ** 2
-            disc = b * b - 4 * a * c
-            if disc < 0:
-                continue
-            s = (-b - math.sqrt(disc)) / (2 * a)
-            if s > 0 and oc.z0 <= s * d[2] <= oc.z1:
-                best = min(best, s)
-        return best
-
-    def _room_distance(self, d: np.ndarray) -> float:
-        r = self.room
-        ts = []
-        if d[0] > 1e-9:
-            ts.append(r["front"] / d[0])
-        if d[0] < -1e-9:
-            ts.append(r["back"] / d[0])
-        if d[1] > 1e-9:
-            ts.append(r["right"] / d[1])
-        if d[1] < -1e-9:
-            ts.append(r["left"] / d[1])
-        if d[2] > 1e-9:
-            ts.append(r["ceiling"] / d[2])
-        if d[2] < -1e-9:
-            ts.append(r["floor"] / d[2])
-        return float(min(t for t in ts if t > 0)) if ts else 40.0

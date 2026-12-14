@@ -47,6 +47,10 @@ class GimbalBase:
         self.last_cmd: Optional[GimbalCommand] = None
         self.cmd_rate = clock.RateMeter()
         self.estopped = False
+        # multi-turn pan: the encoder reports -180..180 deg, this keeps counting past +-180 so a stow can
+        # always unwind the camera cable instead of taking the short way round
+        self._pan_unwrapped: Optional[float] = None
+        self._pan_last_fb: Optional[float] = None
 
     # ------------------------------------------------------------------ backend hooks
     def start(self) -> None:
@@ -148,7 +152,16 @@ class GimbalBase:
             self._hist_t.clear()
             self._state.pan -= st.pan
             self._state.tilt -= st.tilt
+            if self._pan_unwrapped is not None:
+                self._pan_unwrapped -= st.pan
+                self._pan_last_fb = self._state.pan
         return self.zero_pan, self.zero_tilt
+
+    @property
+    def pan_unwrapped(self) -> float:
+        """Pan including whole turns since the software started (rad); the wrapped pan if no feedback yet."""
+        with self._lock:
+            return self._state.pan if self._pan_unwrapped is None else self._pan_unwrapped
 
     def raw_angles(self) -> tuple[float, float]:
         st = self.state()
@@ -170,6 +183,12 @@ class GimbalBase:
             if prev is None or t > prev[0]:
                 self._hist.append((t, pan, tilt, pr))
                 self._hist_t.append(t)
+            if self._pan_unwrapped is None or self._pan_last_fb is None:
+                self._pan_unwrapped = pan
+            else:
+                d = (pan - self._pan_last_fb + math.pi) % (2 * math.pi) - math.pi
+                self._pan_unwrapped += d
+            self._pan_last_fb = pan
             s = self._state
             s.t, s.pan, s.tilt, s.pan_rate, s.tilt_rate = t, pan, tilt, pr, tr
             s.connected = True

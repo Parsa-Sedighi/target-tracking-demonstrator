@@ -2,7 +2,7 @@
 
 Works with the in-process Engine or with RemoteEngine (gateway client): both expose
 ``snapshot()`` and ``command()``. Keyboard: Esc = E-STOP, Space = start/stop,
-arrows = jog, H = home, R = record, O = OCR.
+arrows = jog, H = home, S = stow, L = laser on/off, R = record, O = OCR.
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ QPushButton#estop { background: #a3161b; border: 2px solid #ff4d52; color: white
                     padding: 12px; }
 QPushButton#estop:hover { background: #c41c22; }
 QPushButton#start { background: #1d5c37; border-color: #2f8a55; font-weight: 700; }
+QPushButton#stow { background: #5c4a12; border-color: #c99a1f; font-weight: 700; }
+QPushButton#laser:checked { background: #6b1414; border-color: #ff4d52; color: white; font-weight: 700; }
 QComboBox, QDoubleSpinBox { background: #1d232b; border: 1px solid #36404c; border-radius: 4px; padding: 3px 6px; }
 QPlainTextEdit { background: #0f1216; border: 1px solid #2a3038; font-family: Consolas, 'DejaVu Sans Mono', monospace;
                  font-size: 9pt; }
@@ -88,6 +90,7 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._tick)
         self.timer.start(max(5, int(1000 / fps)))
         for key, fn in ((Qt.Key.Key_Escape, self._estop), (Qt.Key.Key_H, lambda: self._cmd("home")),
+                        (Qt.Key.Key_S, lambda: self._cmd("stow")), (Qt.Key.Key_L, lambda: self._cmd("laser")),
                         (Qt.Key.Key_R, lambda: self._cmd("record")), (Qt.Key.Key_O, lambda: self._cmd("ocr"))):
             act = QAction(self)
             act.setShortcut(QKeySequence(key))
@@ -127,6 +130,21 @@ class MainWindow(QMainWindow):
                                   "The hardware E-stop is the independent safety device.")
         self.btn_estop.clicked.connect(self._estop)
         v.addWidget(self.btn_estop)
+        row = QHBoxLayout()
+        self.btn_stow = QPushButton("STOW  (S)")
+        self.btn_stow.setObjectName("stow")
+        self.btn_stow.setToolTip("Stop tracking, switch the laser off and return the gimbal to the level, forward "
+                                 "home position, unwinding pan fully back to zero so the camera cable never stays "
+                                 "wound. Also runs automatically at startup, at shutdown and if communication drops.")
+        self.btn_stow.clicked.connect(lambda: self._cmd("stow"))
+        self.btn_laser = QPushButton("Laser OFF  (L)")
+        self.btn_laser.setObjectName("laser")
+        self.btn_laser.setCheckable(True)
+        self.btn_laser.setToolTip("Switch the aiming laser on / off. Stow, E-STOP and faults always switch it off.")
+        self.btn_laser.clicked.connect(lambda on: self._cmd("laser", on=bool(on)))
+        row.addWidget(self.btn_stow)
+        row.addWidget(self.btn_laser)
+        v.addLayout(row)
         self.btn_reset = QPushButton("Reset E-stop / fault")
         self.btn_reset.clicked.connect(lambda: self._cmd("reset"))
         v.addWidget(self.btn_reset)
@@ -183,14 +201,17 @@ class MainWindow(QMainWindow):
 
         g = QGroupBox("Calibration")
         gl = QGridLayout(g)
-        gl.addWidget(QLabel("Target board distance"), 0, 0)
+        gl.addWidget(QLabel("Laser board distance"), 0, 0)
         self.spin_dist = QDoubleSpinBox()
         self.spin_dist.setRange(2.0, 40.0)
         self.spin_dist.setSingleStep(0.5)
         self.spin_dist.setValue(10.0)
         self.spin_dist.setSuffix(" ft")
         gl.addWidget(self.spin_dist, 0, 1)
-        btn_cal = QPushButton("Calibrate (zero gimbal + LiDAR)")
+        btn_cal = QPushButton("Calibrate with laser")
+        btn_cal.setToolTip("Stow the gimbal, zero the encoders there, switch the laser on and make the laser spot "
+                           "the aim point (found automatically; if not, click the spot). The aim point is exact at "
+                           "the board distance (camera-laser parallax).")
         btn_cal.clicked.connect(lambda: self._cmd("calibrate", distance_m=self.spin_dist.value() * 0.3048))
         gl.addWidget(btn_cal, 1, 0, 1, 2)
         btn_aim = QPushButton("Set aim point (click)")
@@ -229,7 +250,7 @@ class MainWindow(QMainWindow):
         gl = QGridLayout(g)
         self.tel: dict[str, QLabel] = {}
         names = ["Gimbal pan / tilt", "Command", "Target az / el", "Target rate", "Error", "Jitter @ 20 ft",
-                 "LiDAR range", "Target XYZ", "Latency p50 / p95", "Camera / vision", "Detector", "Control / display",
+                 "Laser", "Stow", "Latency p50 / p95", "Camera / vision", "Detector", "Control / display",
                  "Locked target"]
         for i, n in enumerate(names):
             k = QLabel(n)
@@ -284,6 +305,7 @@ class MainWindow(QMainWindow):
         self._cmd("set_boresight", x=x, y=y)
 
     def _aim_mode(self) -> None:
+        self.video.aim_text = "CLICK THE NEW AIM POINT"
         self.video.aim_mode = True
 
     def _jog(self, dp: int, dt: int) -> None:
@@ -383,11 +405,27 @@ class MainWindow(QMainWindow):
         else:
             T["Error"].setText("-")
         T["Jitter @ 20 ft"].setText(f"{_fmt(jit.get('jitter_dia_in_20ft'))} in dia   (RMS {_fmt(jit.get('rms_deg'), 3)} deg)")
-        li = s.get("lidar") or {}
-        T["LiDAR range"].setText(f"{_fmt(tel.get('range_m'), 3)} m  {'ON TARGET' if tel.get('range_on_target') == 1 else ''}"
-                                 f"  [{li.get('kind', '-')} {_fmt(li.get('rate_hz'), 0)} Hz, cksum err "
-                                 f"{li.get('checksum_errors', 0)}]")
-        T["Target XYZ"].setText(f"{_fmt(tel.get('target_x_m'))}, {_fmt(tel.get('target_y_m'))}, {_fmt(tel.get('target_z_m'))} m")
+        la = s.get("laser") or {}
+        T["Laser"].setText(f"{'ON' if la.get('on') else 'off'}  [{la.get('kind', '-')}"
+                           f"{'' if la.get('hardware') or la.get('kind') == 'sim' else ', not switched - no hardware'}]"
+                           + (f"  error: {la['error']}" if la.get("error") else ""))
+        T["Laser"].setStyleSheet("color:#ff5a5a; font-weight:700;" if la.get("on") else "")
+        sw = s.get("stow") or {}
+        T["Stow"].setText(f"{sw.get('state', '-')}" + (f" ({sw['reason']})" if sw.get("reason") else "")
+                          + (f": {sw['error']}" if sw.get("error") else ""))
+        self.btn_laser.blockSignals(True)
+        self.btn_laser.setChecked(bool(la.get("on")))
+        self.btn_laser.setText("Laser ON  (L)" if la.get("on") else "Laser OFF  (L)")
+        self.btn_laser.blockSignals(False)
+        self.btn_laser.setEnabled(state not in ("ESTOP", "FAULT", "CALIBRATING"))
+        self.btn_stow.setEnabled(state != "ESTOP")
+        prog = s.get("calibration_progress") or {}
+        if prog.get("awaiting_click"):
+            self.video.aim_text = "LASER CALIBRATION: CLICK THE LASER SPOT"
+            self.video.aim_mode = True
+        elif self.video.aim_text.startswith("LASER CALIBRATION"):
+            self.video.aim_mode = False
+            self.video.aim_text = "CLICK THE NEW AIM POINT"
         T["Latency p50 / p95"].setText(f"{_fmt(lat.get('cmd_p50'), 1)} / {_fmt(lat.get('cmd_p95'), 1)} ms (budget 100)")
         T["Camera / vision"].setText(f"{_fmt(rates.get('camera'), 1)} fps / {_fmt(rates.get('vision'), 1)} Hz "
                                      f"({_fmt(rates.get('vision_ms'), 1)} ms)  {s.get('active_sensor', '')}")
@@ -420,6 +458,8 @@ class MainWindow(QMainWindow):
         cal = s.get("calibration_result") or {}
         calib = s.get("calibration") or {}
         parts = []
+        if prog.get("stage"):
+            parts.append(f"<b>Calibrating: {html.escape(prog['stage'])}</b>")
         if cal:
             if cal.get("preliminary_mock"):
                 parts.append("<b>PRELIMINARY MOCK - physical hardware untested</b>")
@@ -427,11 +467,15 @@ class MainWindow(QMainWindow):
                          + " " + "; ".join(f"{x['step']}: {'ok' if x.get('ok') else 'FAIL'}" for x in cal.get("steps", [])))
             if cal.get("error"):
                 parts.append(html.escape(cal["error"]))
-            parts.append("Crosshair alignment: use Set aim point on the board centre; physical alignment unverified.")
+            spot = next((x for x in cal.get("steps", []) if x.get("step") == "laser spot"), None)
+            if spot:
+                parts.append(f"laser spot ({spot['method']}) at {spot['x_px']}, {spot['y_px']} px = new aim point")
         if calib:
-            parts.append(f"zero pan {_fmt(calib.get('zero_pan_deg'), 3)} tilt {_fmt(calib.get('zero_tilt_deg'), 3)} deg, "
-                         f"LiDAR offset {_fmt(calib.get('range_offset_m'), 3)} m, aim "
-                         f"{calib.get('boresight_px', 'centre')}")
+            bs = calib.get("boresight_px")
+            dist = calib.get("laser_board_distance_m")
+            parts.append(f"zero pan {_fmt(calib.get('zero_pan_deg'), 3)} tilt {_fmt(calib.get('zero_tilt_deg'), 3)} deg, aim "
+                         + (f"({_fmt(bs[0], 3)}, {_fmt(bs[1], 3)})" if bs else "centre")
+                         + (f", laser-calibrated at {_fmt(float(dist) / 0.3048, 1)} ft" if dist else ""))
         self.lbl_cal.setText("<br>".join(parts))
         stt = s.get("selftest") or {}
         if stt:

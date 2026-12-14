@@ -126,7 +126,17 @@ class _YoloModel:
         from ultralytics import YOLO
 
         self.path = path
-        self.yolo = YOLO(str(path), task="detect")
+        src = str(path)
+        if "'" in src:
+            # Ultralytics strips apostrophes from weight paths (utils/downloads.py attempt_download_asset),
+            # so e.g. ".../Git_Repo's/..." is not found: hand it a relative path without the apostrophe instead.
+            try:
+                rel = os.path.relpath(src)
+            except ValueError:        # different drive on Windows
+                rel = src
+            if "'" not in rel:
+                src = rel
+        self.yolo = YOLO(src, task="detect")
         names = self.yolo.names
         self.names = dict(names) if isinstance(names, dict) else dict(enumerate(names))
         raw_lower = {str(n).lower() for n in self.names.values()}

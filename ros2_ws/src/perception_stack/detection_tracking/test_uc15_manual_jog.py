@@ -11,7 +11,11 @@ import random
 
 import pytest
 
-from aimbot.uc15_manual_jog import ALLOWED_STEPS_DEG, Axis, JogController, TravelLimits
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # uc15_manual_jog.py is next to this test
+from uc15_manual_jog import ALLOWED_STEPS_DEG, Axis, JogController, TravelLimits
 
 
 class SimGimbal:

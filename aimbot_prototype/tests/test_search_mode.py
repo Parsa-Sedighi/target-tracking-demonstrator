@@ -33,7 +33,8 @@ def wait_for(predicate, timeout=5):
 @pytest.fixture
 def engine(tmp_path):
     cfg = load_config("search_mock", [f"calibration.file={tmp_path / 'calibration.json'}",
-                                     f"logging.dir={tmp_path / 'logs'}", "safety.home_on_shutdown=false"])
+                                     f"logging.dir={tmp_path / 'logs'}", "safety.stow_on_shutdown=false",
+                                     "safety.stow_on_startup=false"])
     e = Engine(cfg)
     yield e
     e.shutdown()
@@ -162,7 +163,7 @@ def test_simulator_demo_actually_removes_and_restores_target():
 def tracking(engine, bridge):
     e = engine
     e.start()
-    assert e.camera.kind == e.gimbal.kind == e.lidar.kind == "sim"
+    assert e.camera.kind == e.gimbal.kind == e.laser.kind == "sim"
     # Keep the target visible until the test removes it, independent of wall-clock startup time.
     e.world.targets[0].path = lambda t: np.array([3.048, 0.4 * math.sin(0.7 * t), 0.0])
     e.command({"cmd": "start"})
@@ -188,7 +189,7 @@ def test_camera_loss_publishes_search_and_holds_gimbal(engine, bridge, failure, 
     e.gimbal.cfg["command_mode"] = mode
     e.controller.mode = mode
     e.start()
-    assert e.camera.kind == e.gimbal.kind == e.lidar.kind == "sim"
+    assert e.camera.kind == e.gimbal.kind == e.laser.kind == "sim"
     e.world.targets[0].path = lambda t: np.array([3.048, 0.4 * math.sin(0.7 * t), 0.0])
     e.command({"cmd": "start"})
     wait_for(lambda: e.sm.state == TRACKING and e.kf.updates >= 3)

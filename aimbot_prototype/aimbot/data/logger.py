@@ -41,7 +41,7 @@ TELEMETRY_FIELDS = [
     "bbox_x1", "bbox_y1", "bbox_x2", "bbox_y2", "u", "v", "dx", "dy", "err_az_deg", "err_el_deg",
     "kf_az_deg", "kf_el_deg", "kf_az_rate_dps", "kf_el_rate_dps",
     "pan_deg", "tilt_deg", "pan_rate_dps", "tilt_rate_dps", "cmd_mode", "cmd_pan", "cmd_tilt",
-    "range_m", "range_valid", "range_on_target", "target_x_m", "target_y_m", "target_z_m",
+    "laser_on", "stowing",
     "latency_ms", "loop_dt_ms", "faults", "true_err_az_deg", "true_err_el_deg", "true_in_fov",
 ]
 FRAME_FIELDS = ["frame_id", "t_capture", "t_host", "hw_timestamp_ns", "sensor", "width", "height", "saved",

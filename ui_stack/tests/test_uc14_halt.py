@@ -10,7 +10,12 @@ fake gimbal port, while the test presses Halt and Start from the main thread.
 import threading
 import time
 
-from aimbot.uc14_halt import GimbalCommandGate
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "perception_stack" / "detection_tracking"))  # where uc14_halt.py lives
+from uc14_halt import GimbalCommandGate
 
 
 class FakeGimbal:

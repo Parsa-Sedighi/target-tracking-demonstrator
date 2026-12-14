@@ -1,13 +1,13 @@
 """AimBot engine: owns every thread and wires the stacks of the PRD architecture together.
 
-    Integration stack : camera(s) -> FrameBuffer, LiDAR, gimbal backend
+    Integration stack : camera(s) -> FrameBuffer, aiming laser, gimbal backend
     Perception stack  : MacroWorker (async YOLO) -> Associator/Selector -> micro tracker -> Kalman
     Operator stack    : state machine, command(), snapshot(), calibration, self-test, OCR
     Data stack        : SessionLogger (telemetry, frames, detections, events)
     Comms             : Bus (ROS-2-shaped topics) + optional ROS 2 bridge + operator gateway
 
 Threads: camera capture, macro detector, vision loop (every frame), control loop
-(100 Hz, also the state heartbeat), LiDAR reader, gimbal I/O, logger writers, OCR.
+(100 Hz, also the state heartbeat), stow motion, gimbal I/O, logger writers, OCR.
 The GUI only ever calls snapshot()/command(), so rendering can never stall control.
 """
 
@@ -33,6 +33,7 @@ from .control.controller import TrackingController
 from .control.kalman import TargetKF
 from .data.logger import SessionLogger
 from .gimbal import FixedGimbal, create_gimbal
+from .laser import NoLaser, create_laser, find_laser_spot
 from .perception.association import Associator, TargetSelector
 from .perception.detectors import ColorBlobDetector, create_detector
 from .perception.geometry import Intrinsics, azel_to_dir, iou, pixel_to_azel, world_to_pixel, wrap_pi
@@ -40,7 +41,6 @@ from .perception.macro_worker import MacroWorker
 from .perception.micro_tracker import available_trackers, create_micro_tracker
 from .perception.ocr import OcrWorker
 from .sensors.camera import FrameBuffer, create_camera
-from .sensors.lidar import ExternalLidar, NoLidar, create_lidar
 from .state_machine import (ACTIVE, CALIBRATING, ESTOP, FAULT, IDLE, LOST, PAUSED, SEARCHING, TRACKING,
                             StateMachine)
 from .types import Frame, GimbalCommand, TargetMeasurement
@@ -108,12 +108,20 @@ class Engine:
         self.world = None
         self.intr: Optional[Intrinsics] = None
 
-        # lidar
-        lcfg = dict(cfg.get("lidar", {}))
-        if "range_offset_m" in self.calib:
-            lcfg["range_offset_m"] = self.calib["range_offset_m"]
-        self._lidar_cfg = lcfg
-        self.lidar = None
+        # aiming laser (replaced by the configured backend in start(), once the simulator world exists)
+        self.laser = NoLaser(dict(cfg.get("laser", {})))
+
+        # stow (level, forward, pan unwound to zero) + communication-loss handling
+        self._stow_thread: Optional[threading.Thread] = None
+        self._stow_cancel = threading.Event()
+        self.stow_status: dict = {}
+        self._stow_pending_link = False     # gimbal link dropped: stow as soon as it is back
+        self._link_down = False
+        self._had_feedback = False
+
+        # laser calibration: operator click when the spot cannot be found automatically
+        self.calib_progress: dict = {}
+        self._cal_click: Optional[tuple[float, float]] = None
 
         # perception
         self.detector = None
@@ -191,7 +199,7 @@ class Engine:
             fb.start()
             self.gimbal = fb
         self._start_camera(self.active_sensor)
-        self._start_lidar()
+        self._start_laser()
         self._create_detector()
         self.macro = MacroWorker(self.detector, self.framebuf, float(self.cfg.get_path("detector.max_hz", 30)),
                                  roi_provider=self._roi_for_macro)
@@ -216,6 +224,8 @@ class Engine:
         self.started = True
         if self.cfg.get_path("logging.record_on_start", False):
             self.command({"cmd": "record", "on": True})
+        if self.cfg.get_path("safety.stow_on_startup", True):
+            self._stow("startup")
 
     def shutdown(self) -> None:
         if not self.started:
@@ -223,16 +233,19 @@ class Engine:
         self._event("system", "shutting down")
         if self.sm.state in ACTIVE:
             self.sm.fire("stop", "shutdown")
+        self.laser.off()
         try:
-            if self.cfg.get_path("safety.home_on_shutdown", True) and self.gimbal.kind != "none":
-                self.gimbal.home()
-                time.sleep(0.2)
+            # safety.home_on_shutdown is the old name of this switch
+            if self.cfg.get_path("safety.stow_on_shutdown", self.cfg.get_path("safety.home_on_shutdown", True)):
+                self._stow("shutdown", wait=True)
+            else:
+                self._cancel_stow()
         except Exception:
-            pass
+            log.exception("stow at shutdown failed")
         self._stop.set()
         for t in self._threads:
             t.join(timeout=2.0)
-        for part in (self.macro, self.camera, self.lidar, self.gimbal, self.gateway, self.ros2, self.ocr):
+        for part in (self.macro, self.camera, self.laser, self.gimbal, self.gateway, self.ros2, self.ocr):
             try:
                 if part is not None:
                     part.stop()
@@ -281,34 +294,16 @@ class Engine:
                               f"HFOV {cam.intr.hfov_deg:.1f} deg")
         return True
 
-    def _start_lidar(self) -> None:
-        lcfg = self._lidar_cfg
+    def _start_laser(self) -> None:
         try:
-            self.lidar = create_lidar(lcfg, self.world, self.gimbal.true_angles)
-            if isinstance(self.lidar, ExternalLidar):
-                self._wire_esp32_lidar(self.lidar, lcfg)
-            self.lidar.start()
+            self.laser = create_laser(self.cfg.get("laser", {}), self.world)
+            self.laser.start()
         except Exception as exc:
-            msg = f"lidar failed: {exc}"
+            msg = f"laser failed: {exc}"
             log.error(msg)
-            self.alerts["lidar"] = msg
-            self.lidar = NoLidar(lcfg)
-
-    def _wire_esp32_lidar(self, lidar: ExternalLidar, lcfg: dict) -> None:
-        import struct
-
-        from .gimbal.esp32_bridge import E2J_LIDAR, Esp32Link
-
-        link = Esp32Link.get(str(lcfg.get("port", self.cfg.get_path("gimbal.port", "/dev/ttyACM0"))),
-                             int(lcfg.get("baud", 921600)))
-
-        def on_lidar(t_rx, seq, payload):
-            if len(payload) >= 10:
-                t_ms, dist, strength, temp = struct.unpack_from("<IHHH", payload)
-                lidar.push(link.esp_to_host(t_ms, t_rx), dist, strength, temp)
-
-        link.on(E2J_LIDAR, on_lidar)
-        link.start()
+            self.alerts["laser"] = msg
+            self._event("fault", msg)
+            self.laser = NoLaser(dict(self.cfg.get("laser", {})))
 
     def _create_detector(self) -> None:
         dcfg = dict(self.cfg.get("detector", {}))
@@ -332,11 +327,16 @@ class Engine:
         ok, msg = True, ""
         if cmd not in ("jog",):
             self._event("operator", f"{cmd} {json.dumps({k: v for k, v in c.items() if k != 'cmd'})}")
+        if cmd == "set_boresight" and self.calib_progress.get("awaiting_click"):
+            # laser calibration: the operator clicked the laser spot
+            self._cal_click = (float(c["x"]), float(c["y"]))
+            return {"ok": True, "msg": "laser spot received"}
         if self._calibration_lock.locked() and cmd in (
                 "start", "resume", "jog", "home", "selftest", "set_boresight", "reset_boresight",
-                "switch_sensor", "set_scenario"):
+                "switch_sensor", "set_scenario", "laser"):
             return {"ok": False, "msg": "wait for calibration to finish or stop"}
         if cmd == "start":
+            self._cancel_stow()
             ok = self.sm.fire("start", "operator start") or self.sm.state == SEARCHING
         elif cmd == "stop":
             ok = self.sm.fire("stop", "operator stop")
@@ -383,9 +383,24 @@ class Engine:
         elif cmd == "ocr":
             ok, msg = self._request_ocr()
         elif cmd == "jog":
-            self._jog = (R(float(c.get("pan", 0.0))), R(float(c.get("tilt", 0.0))), clock.now())
+            jp, jt = R(float(c.get("pan", 0.0))), R(float(c.get("tilt", 0.0)))
+            if jp or jt:
+                self._cancel_stow()
+            self._jog = (jp, jt, clock.now())
+        elif cmd == "stow":
+            ok, msg = self._stow(str(c.get("reason", "operator")))
+        elif cmd == "laser":
+            on = bool(c.get("on", not self.laser.is_on))
+            if on and self.sm.state in (ESTOP, FAULT):
+                ok, msg = False, "laser stays off in E-STOP / FAULT"
+            else:
+                ok = self.laser.set(on)
+                msg = ("laser on" if on else "laser off") + ("" if self.laser.hardware or self.laser.kind == "sim"
+                                                              else " (no laser hardware configured)")
+                self._event("laser", msg)
         elif cmd == "home":
             if self.sm.state in (IDLE, PAUSED, LOST, SEARCHING):
+                self._cancel_stow()
                 self._jog_sp = None
                 self.gimbal.home()
             else:
@@ -884,10 +899,9 @@ class Engine:
             if p is not None:
                 pred = (p[0] / W, p[1] / H)
         au, av = self._aim_px()
-        beam = math.radians(float(self.cfg.get_path("lidar.beam_deg", 3.0)) / 2.0)
         self.overlay = {"frame_id": frame.frame_id, "w": frame.width, "h": frame.height, "sensor": frame.sensor,
                         "detections": dets, "lock": lock, "pred": pred, "aim": (au / W, av / H),
-                        "beam_r": (math.tan(beam) * (self.intr.fx if self.intr else 1000.0)) / W,
+                        "laser_on": self.laser.is_on,
                         "roi": nb(self._last_macro.roi) if (self._last_macro and self._last_macro.roi) else None}
 
     def _roi_for_macro(self, frame: Frame):
@@ -928,6 +942,7 @@ class Engine:
                 st = self.sm.state
                 g = self.gimbal.state()
                 cmd = None
+                self._watch_gimbal_link(timeout)
                 if st in ACTIVE and self.gimbal.feedback_age() > timeout and self.gimbal.kind != "none":
                     self.sm.fire("fault", f"gimbal feedback lost for > {timeout:.1f} s (ES-11.3)")
                     self.gimbal.hold()
@@ -1031,17 +1046,8 @@ class Engine:
     def _publish_heartbeat(self, t: float, st: str, g, cmd, loop) -> None:
         lk = self.lock
         meas = self._last_meas if lk is not None else None
-        rng = self.lidar.latest() if self.lidar is not None else None
         with self.kf_lock:
             est = self.kf.predict_to(t) if (self.kf.initialized and st in (TRACKING, SEARCHING)) else None
-        on_target = False
-        xyz = (math.nan, math.nan, math.nan)
-        if rng is not None and rng.valid and meas is not None and t - rng.t < 0.2:
-            beam = R(float(self.cfg.get_path("lidar.beam_deg", 3.0)) / 2.0)
-            if math.hypot(meas.err_az, meas.err_el) < beam:
-                on_target = True
-                d = azel_to_dir(meas.az, meas.el) * rng.distance_m
-                xyz = (float(d[0]), float(d[1]), float(d[2]))
         te = self._true_err
         row = {
             "t_mono": f"{t:.6f}", "t_wall": f"{time.time():.6f}", "state": st,
@@ -1059,9 +1065,7 @@ class Engine:
             "tilt_rate_dps": f"{D(g.tilt_rate):.3f}",
             "cmd_mode": cmd.mode if cmd else "", "cmd_pan": f"{D(cmd.pan):.4f}" if cmd else "",
             "cmd_tilt": f"{D(cmd.tilt):.4f}" if cmd else "",
-            "range_m": f"{rng.distance_m:.3f}" if rng else "", "range_valid": int(rng.valid) if rng else "",
-            "range_on_target": int(on_target), "target_x_m": f"{xyz[0]:.3f}" if on_target else "",
-            "target_y_m": f"{xyz[1]:.3f}" if on_target else "", "target_z_m": f"{xyz[2]:.3f}" if on_target else "",
+            "laser_on": int(self.laser.is_on), "stowing": int(self.stow_status.get("state") == "moving"),
             "latency_ms": f"{self.lat_cmd_ms[-1]:.2f}" if (self.lat_cmd_ms and st == TRACKING) else "",
             "loop_dt_ms": f"{loop.dt_avg * 1000:.3f}",
             "faults": ";".join(f"{k}:{v}" for k, v in self.alerts.items()),
@@ -1077,21 +1081,22 @@ class Engine:
         self.bus.publish(Topics.GIMBAL_STATE, g)
         if cmd is not None:
             self.bus.publish(Topics.GIMBAL_CMD, cmd)
-        if rng is not None:
-            self.bus.publish(Topics.LIDAR, rng)
         if est is not None:
-            self.bus.publish(Topics.TARGET_ESTIMATE, {"t": t, "az_rad": est.az, "el_rad": est.el, "az_rate": est.az_rate,
-                                                      "el_rate": est.el_rate, "range_m": rng.distance_m if on_target else None,
-                                                      "xyz": xyz if on_target else None})
+            self.bus.publish(Topics.TARGET_ESTIMATE, {"t": t, "az_rad": est.az, "el_rate": est.el_rate,
+                                                      "el_rad": est.el, "az_rate": est.az_rate})
 
     # ================================================================== state changes
     def _on_state_change(self, old: str, new: str, reason: str, t: float) -> None:
         self._event("state", f"{old} -> {new}: {reason}")
         self.bus.publish(Topics.EVENTS, {"type": "state", "old": old, "new": new, "reason": reason, "t": t})
         if new == ESTOP:
+            self._stow_cancel.set()
             with self._motion_lock:
                 self.gimbal.estop()
+            self.laser.off()
             self._pending_clear = True
+        if new == FAULT:
+            self.laser.off()
         if old == ESTOP and new == IDLE:
             self.gimbal.reset_estop()
         if new == LOST:
@@ -1200,33 +1205,49 @@ class Engine:
                 return
             self._stop.wait(min(0.05, remaining))
 
-    def _calibrate(self, known_m: float) -> None:
-        res = {"known_distance_m": known_m, "steps": [],
-               "preliminary_mock": self.gimbal.kind == "sim" or getattr(self.lidar, "kind", "") == "sim"}
+    def _fresh_frame(self, after: float, timeout: float = 2.0) -> Frame:
+        """First camera frame exposed after host time ``after`` (calibration needs a still, current image)."""
+        end = clock.now() + timeout
+        while True:
+            f = self.framebuf.latest()
+            if f is not None and f.t_capture > after:
+                return f
+            if clock.now() > end:
+                raise RuntimeError("no fresh camera frame")
+            self._calibration_wait(0.02)
+
+    def _calibrate(self, board_m: float) -> None:
+        """Laser calibration (UC-7): stow (level, forward, pan unwound), zero the encoders there, switch the
+        laser on and make the laser spot the aim point. The spot is found automatically from a laser-off /
+        laser-on image pair; if it cannot be found the operator clicks it. The laser is always switched off
+        at the end. The board distance is recorded: the camera-laser parallax makes the aim point exact at
+        that distance only."""
+        res = {"known_distance_m": board_m, "method": "laser", "steps": [],
+               "preliminary_mock": self.gimbal.kind == "sim" or self.laser.kind == "sim"}
         previous = dict(self.calib)
         old_zero = self.gimbal.zero_pan, self.gimbal.zero_tilt
-        old_offset = self.lidar.range_offset_m if self.lidar else None
+        self._cal_click = None
         try:
             self._calibration_wait(0)
             if self.gimbal.kind == "none" or self.gimbal.feedback_age() > 0.5:
                 raise RuntimeError("no fresh gimbal feedback")
-            if self.lidar is None or isinstance(self.lidar, NoLidar):
-                raise RuntimeError("no LiDAR connected")
-            self.gimbal.home()
-            t_end = clock.now() + 6.0
-            while clock.now() < t_end:
-                g = self.gimbal.state()
-                if abs(D(g.pan)) < 0.3 and abs(D(g.tilt)) < 0.3 and abs(D(g.pan_rate)) < 1 and abs(D(g.tilt_rate)) < 1:
-                    break
-                self._calibration_wait(0.05)
+            if self.framebuf.latest() is None:
+                raise RuntimeError("no camera image")
+            # 1. home = the stow pose: level, forward, pan unwound to zero
+            self.calib_progress = {"stage": "homing"}
+            ok_home, why, _ = self._drive_home(lambda: self.sm.state != CALIBRATING,
+                                               timeout=float(self.cfg.get_path("safety.stow_timeout_s", 10.0)))
+            if not ok_home and why == "interrupted":
+                raise RuntimeError("calibration interrupted")
             self._calibration_wait(0.4)
             g = self.gimbal.state()
-            home_ok = (self.gimbal.feedback_age() <= 0.5 and abs(D(g.pan)) < 0.3 and abs(D(g.tilt)) < 0.3
+            home_ok = (ok_home and self.gimbal.feedback_age() <= 0.5 and abs(D(g.pan)) < 0.3 and abs(D(g.tilt)) < 0.3
                        and abs(D(g.pan_rate)) < 1 and abs(D(g.tilt_rate)) < 1)
             res["steps"].append({"step": "home", "pan_deg": round(D(g.pan), 3), "tilt_deg": round(D(g.tilt), 3),
                                  "ok": home_ok})
             if not home_ok:
-                raise RuntimeError("gimbal did not settle at home")
+                raise RuntimeError("gimbal did not settle at home" + (f" ({why})" if why else ""))
+            # 2. encoder zero
             zp, zt = self.gimbal.zero_here()
             zero_time = clock.now()
             self._calibration_wait(0.1)
@@ -1236,40 +1257,213 @@ class Engine:
                                  "pan_deg": D(g.pan), "tilt_deg": D(g.tilt), "ok": zero_ok})
             if not zero_ok:
                 raise RuntimeError("encoder zero not confirmed by fresh feedback")
-            self._calibration_wait(1.0)
-            mean, n = self.lidar.mean_over(1.0)
-            if mean is None or not math.isfinite(mean) or n < 5:
-                raise RuntimeError("no valid LiDAR readings")
-            raw = mean - self.lidar.range_offset_m
-            self.lidar.range_offset_m = known_m - raw
+            # 3. laser spot -> aim point
+            self.calib_progress = {"stage": "laser"}
+            off = self._fresh_frame(clock.now())
+            if not self.laser.on():
+                raise RuntimeError("laser could not be switched on")
             self._calibration_wait(0.3)
-            after, count = self.lidar.mean_over(0.25)
-            if after is None or not math.isfinite(after) or count < 5:
-                raise RuntimeError("no fresh LiDAR verification readings")
-            err_in = abs(after - known_m) / 0.0254
-            within_tolerance = err_in <= 2.0 or math.isclose(err_in, 2.0, rel_tol=0, abs_tol=1e-9)
-            res["steps"].append({"step": "lidar range offset", "raw_mean_m": round(raw, 4), "n": n,
-                                 "offset_m": round(self.lidar.range_offset_m, 4), "verified_mean_m": after,
-                                 "verification_n": count, "residual_in": round(err_in, 2), "ok": within_tolerance})
-            if not within_tolerance:
-                raise RuntimeError("LiDAR residual exceeds +/-2 inches")
+            on = self._fresh_frame(clock.now())
+            spot = find_laser_spot(off.image, on.image,
+                                   float(self.cfg.get_path("calibration.laser_min_contrast", 35.0)))
+            if spot is not None:
+                x, y, contrast = spot
+                method = "auto"
+            else:
+                wait_s = float(self.cfg.get_path("calibration.click_timeout_s", 120.0))
+                self.calib_progress = {"stage": "click", "awaiting_click": True, "timeout_s": wait_s}
+                self._event("calibration", "laser spot not found automatically - click the laser spot in the video")
+                end = clock.now() + wait_s
+                while self._cal_click is None:
+                    if clock.now() > end:
+                        raise RuntimeError(f"laser spot not found and not clicked within {wait_s:.0f} s")
+                    self._calibration_wait(0.05)
+                x, y = self._cal_click[0] * on.width, self._cal_click[1] * on.height
+                contrast = None
+                method = "click"
+            self.calib_progress = {"stage": "saving"}
+            res["steps"].append({"step": "laser spot", "method": method, "x_px": round(x, 1), "y_px": round(y, 1),
+                                 "contrast": None if contrast is None else round(contrast, 1), "ok": True})
             self._calibration_wait(0)
-            self.calib.update(zero_pan_deg=D(zp), zero_tilt_deg=D(zt), range_offset_m=self.lidar.range_offset_m,
+            self.calib.pop("range_offset_m", None)
+            self.calib.update(zero_pan_deg=D(zp), zero_tilt_deg=D(zt), boresight_px=[x / on.width, y / on.height],
+                              laser_spot_method=method, laser_board_distance_m=board_m,
                               calibrated_wall=time.strftime("%Y-%m-%d %H:%M:%S"))
             if not self._save_calibration():
                 raise RuntimeError("could not save calibration")
             res["ok"] = True
         except Exception as exc:
             self.gimbal.zero_pan, self.gimbal.zero_tilt = old_zero
-            if self.lidar is not None:
-                self.lidar.range_offset_m = old_offset
             self.calib = previous
             res["ok"] = False
             res["error"] = str(exc)
+        finally:
+            self.laser.off()
+            self.calib_progress = {}
+            self._cal_click = None
         self.calib_result = res
         self._event("calibration", json.dumps(res))
         self.sm.fire("calibrated", "calibration " + ("passed" if res.get("ok") else "FAILED"))
         self._calibration_lock.release()
+
+    # ================================================================== stow
+    def _stow(self, reason: str, wait: bool = False) -> tuple[bool, str]:
+        """Stow: stop tracking, laser off, gimbal to the level forward home pose, pan unwound to zero."""
+        self.laser.off()
+        st = self.sm.state
+        if st == ESTOP:
+            self._event("stow", f"stow ({reason}): laser off; E-stop latched, gimbal not moved")
+            return False, "E-stop is latched: laser is off; reset the E-stop to stow the gimbal"
+        if st in ACTIVE or st == CALIBRATING:
+            self.sm.fire("stop", f"stow ({reason})")
+            self._pending_clear = True
+        self._jog = (0.0, 0.0, 0.0)
+        self._jog_sp = None
+        if self.gimbal.kind == "none":
+            self.stow_status = {"state": "done", "reason": reason, "t": time.time(), "note": "no gimbal attached"}
+            self._event("stow", f"stowed ({reason}): tracking stopped, laser off (no gimbal attached)")
+            return True, "stowed (no gimbal attached)"
+        self._cancel_stow()
+        if wait and self.gimbal.feedback_age() > 0.5:
+            self.stow_status = {"state": "failed", "reason": reason, "t": time.time(), "error": "no gimbal feedback"}
+            self._event("stow", f"stow ({reason}): laser off; gimbal link down, gimbal not moved")
+            return False, "gimbal link down: laser off, gimbal not moved"
+        cancel = threading.Event()
+        self._stow_cancel = cancel
+        self.stow_status = {"state": "moving", "reason": reason, "t": time.time()}
+        th = threading.Thread(target=self._stow_run, args=(reason, cancel), name="stow", daemon=True)
+        self._stow_thread = th
+        th.start()
+        if wait:
+            th.join(timeout=float(self.cfg.get_path("safety.stow_timeout_s", 10.0)) + 4.0)
+        return True, "stowing"
+
+    def _cancel_stow(self) -> None:
+        self._stow_cancel.set()
+        th = self._stow_thread
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=0.5)
+
+    def _stow_run(self, reason: str, cancel: threading.Event) -> None:
+        timeout = float(self.cfg.get_path("safety.stow_timeout_s", 10.0))
+        ok, why, pan0 = self._drive_home(lambda: cancel.is_set() or self._stop.is_set(), timeout)
+        if cancel.is_set() and why == "interrupted":
+            self.stow_status = {"state": "cancelled", "reason": reason, "t": time.time()}
+            self._event("stow", f"stow ({reason}) cancelled")
+            return
+        if ok:
+            self.stow_status = {"state": "done", "reason": reason, "t": time.time(), "unwound_deg": round(pan0, 1)}
+            self._event("stow", f"stowed ({reason}): tracking stopped, laser off, pan unwound from "
+                                f"{pan0:+.1f} deg to 0, tilt level")
+        else:
+            self.stow_status = {"state": "failed", "reason": reason, "t": time.time(), "error": why}
+            self._event("stow", f"stow ({reason}) FAILED: {why}")
+            self.alerts["stow"] = f"stow failed: {why}"
+            if not self.gimbal.estopped and self.gimbal.feedback_age() < 0.5:
+                with self._motion_lock:
+                    self.gimbal.hold()
+            return
+        self.alerts.pop("stow", None)
+
+    def _drive_home(self, should_stop, timeout: float) -> tuple[bool, str, float]:
+        """Unwind pan to zero (multi-turn, so the camera cable is never left wound) and level the tilt.
+
+        Rate commands on the multi-turn pan do the unwinding, so the gimbal cannot take the short way
+        across +-180 deg; a final angle command settles exactly at (0, 0). Returns (ok, why, start pan deg)."""
+        rate_max = R(float(self.cfg.get_path("safety.stow_rate_dps", 60.0)))
+        tol = R(float(self.cfg.get_path("safety.stow_tolerance_deg", 0.3)))
+        gain = 2.0                       # 1/s: rate = -gain * angle, capped at rate_max
+        t0 = clock.now()
+        pan0 = D(self.gimbal.pan_unwrapped)
+
+        def send(cmd: GimbalCommand) -> bool:
+            with self._motion_lock:
+                if should_stop() or self.gimbal.estopped:
+                    return False
+                self.gimbal.command(cmd)
+                return True
+
+        def check() -> str:
+            if should_stop():
+                return "interrupted"
+            if self.gimbal.estopped:
+                return "E-stop"
+            if clock.now() - t0 > timeout:
+                return f"timed out after {timeout:.0f} s"
+            if self.gimbal.feedback_age() > 0.5:
+                self._stow_pending_link = True     # finish the stow when the link is back
+                return "no gimbal feedback"
+            return ""
+
+        while self.gimbal.feedback_age() > 0.3 and clock.now() - t0 < min(3.0, timeout):   # wait for fresh feedback
+            if should_stop():
+                return False, "interrupted", pan0
+            time.sleep(0.02)
+        pan0 = D(self.gimbal.pan_unwrapped)
+        # phase 1: unwind / level with rate commands until close to home
+        while True:
+            why = check()
+            if why:
+                return False, why, pan0
+            pu, g = self.gimbal.pan_unwrapped, self.gimbal.state()
+            if abs(pu) < R(8.0) and abs(g.tilt) < R(8.0):
+                break
+            pr = max(-rate_max, min(rate_max, -gain * pu))
+            tr = max(-rate_max, min(rate_max, -gain * g.tilt))
+            if not send(GimbalCommand("rate", pr, tr)):
+                return False, check() or "interrupted", pan0
+            time.sleep(0.02)
+        # phase 2: exact home with an angle command (no wrap ambiguity this close to zero)
+        t_sent = -1.0
+        settled_since = None
+        while True:
+            why = check()
+            if why:
+                return False, why, pan0
+            now = clock.now()
+            if now - t_sent > 0.5:
+                if not send(GimbalCommand("angle", 0.0, 0.0)):
+                    return False, check() or "interrupted", pan0
+                t_sent = now
+            g = self.gimbal.state()
+            if (abs(self.gimbal.pan_unwrapped) < tol and abs(g.tilt) < tol and abs(g.pan_rate) < R(1.0)
+                    and abs(g.tilt_rate) < R(1.0)):
+                settled_since = settled_since or now
+                if now - settled_since > 0.15:
+                    return True, "", pan0
+            else:
+                settled_since = None
+            time.sleep(0.02)
+
+    def _watch_gimbal_link(self, timeout: float) -> None:
+        """Communication loss: laser off at once; the gimbal stows as soon as the link is back (it cannot be
+        driven safely without feedback - the ESP32/gimbal watchdog stops it meanwhile)."""
+        if self.gimbal.kind == "none":
+            return
+        age = self.gimbal.feedback_age()
+        if age < timeout:
+            self._had_feedback = True
+        if not self._had_feedback:
+            return
+        if age > timeout and not self._link_down:
+            self._link_down = True
+            self.laser.off()
+            if self.cfg.get_path("safety.stow_on_link_loss", True):
+                self._stow_pending_link = True
+            self._stow_cancel.set()
+            self._event("stow", f"gimbal link lost ({age:.1f} s): laser off; will stow when the link is back")
+        elif age <= timeout and self._link_down:
+            self._link_down = False
+            self._event("stow", "gimbal link restored")
+            if self._stow_pending_link and self.sm.state != ESTOP:
+                self._stow_pending_link = False
+                threading.Thread(target=self._stow, args=("gimbal link restored after loss",), daemon=True).start()
+
+    def on_operator_link_lost(self, detail: str = "") -> None:
+        """Called by the operator gateway when the last remote operator disconnects."""
+        if self.cfg.get_path("safety.stow_on_link_loss", True):
+            self._event("stow", f"operator link lost {detail}".strip())
+            self._stow("operator link lost")
 
     # ---- self test (ES-10.1)
     def _selftest(self) -> None:
@@ -1296,12 +1490,10 @@ class Engine:
             moved = D(g1.pan - g0.pan)
             self.gimbal.command(GimbalCommand("angle", g0.pan, g0.tilt))
             add("gimbal motion (+3 deg pan)", 2.0 < moved < 4.0, f"moved {moved:.2f} deg")
-        if self.lidar is not None and not isinstance(self.lidar, NoLidar):
-            li = self.lidar.info()
-            errs = li.get("checksum_errors", 0)
-            tot = max(1, li.get("frames_ok", 0) + errs)
-            add("LiDAR", li.get("rate_hz", 0) >= 10 and errs / tot < 0.02,
-                f"{li.get('rate_hz')} Hz, {li.get('distance_m', '?')} m, checksum errors {errs}/{tot}")
+        if self.laser.kind != "none":
+            li = self.laser.info()
+            add("laser control", not li.get("error"), f"{li['kind']}, {'ON' if li['on'] else 'off'}"
+                + (f", error {li['error']}" if li.get("error") else ""))
         lg = self.logger.info()
         add("log storage", (lg.get("free_gb") or 0) > self.logger.min_free_gb, f"{lg.get('free_gb')} GB free in {self.logger.root}")
         add("OCR engine", self.ocr.available, getattr(self.ocr, "version", self.ocr.reason))
@@ -1361,7 +1553,9 @@ class Engine:
                       "control": round(self.control_rate.value(), 1),
                       "macro": round(self.macro.rate.value(), 1) if self.macro else 0.0},
             "gimbal": self.gimbal.info(),
-            "lidar": self.lidar.info() if self.lidar else {},
+            "laser": self.laser.info(),
+            "stow": dict(self.stow_status),
+            "calibration_progress": dict(self.calib_progress),
             "camera": self.camera.info() if self.camera else {},
             "detector": self.macro.info() if self.macro else {},
             "micro": {"backend": getattr(self.micro, "name", "?"), "available": available_trackers()},

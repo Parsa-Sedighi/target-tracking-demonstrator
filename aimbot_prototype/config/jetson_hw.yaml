@@ -1,11 +1,10 @@
 # NVIDIA Jetson Orin Nano Super + FLIR Blackfly S (BFS-U3-28S5C-C, Kowa LM8JC 8 mm)
-# + Gremsy Mio over MAVLink (direct UART, e.g. FT232 bench adapter) + Benewake TF02-Pro.
+# + Gremsy Mio over MAVLink (direct UART, e.g. FT232 bench adapter) + aiming laser.
 #   python -m aimbot -c jetson_hw                 # GUI on the Jetson's monitor
 #   python -m aimbot -c jetson_headless --headless  # GUI on the laptop (see jetson_headless.yaml)
 #
 # FIRST POWER-UP: run the stand-alone checks before this file:
 #   python tools/camera_test.py -c jetson_hw
-#   python tools/lidar_test.py --port /dev/ttyUSB1
 #   python tools/gimbal_test.py --port /dev/ttyUSB0 --protocol v1     (gimbal clamped, payload balanced, E-stop in reach)
 extends: default.yaml
 
@@ -48,11 +47,8 @@ gimbal:
   invert_pan: false           # flip if +pan moves the camera left on your mounting
   invert_tilt: false
 
-lidar:
-  backend: serial
-  port: /dev/ttyUSB1          # TF02-Pro UART (3.3 V LVTTL) on a second USB-UART adapter
-  baud: 115200
-  beam_deg: 3.0
+laser:
+  backend: none              # laser switch hardware not chosen yet: on/off is shown but nothing is switched
 
 detector:
   backend: yolo

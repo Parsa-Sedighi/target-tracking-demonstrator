@@ -20,7 +20,7 @@ camera:
 
 gimbal:
   backend: none               # no gimbal attached: angles stay 0, commands are only displayed/logged
-lidar:
+laser:
   backend: none
 
 detector:

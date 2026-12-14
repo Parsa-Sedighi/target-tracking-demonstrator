@@ -46,7 +46,7 @@ class TrackingController:
             return None
         dt = 0.01 if self._prev_t is None else max(1e-4, min(0.1, t - self._prev_t))
         self._prev_t = t
-        # gimbal pointing that puts the aim point (boresight/LiDAR axis) on the target
+        # gimbal pointing that puts the aim point (boresight / laser spot) on the target
         pan_sp = est.az - aim_offset[0]
         tilt_sp = est.el - aim_offset[1]
         if self.mode == "angle":

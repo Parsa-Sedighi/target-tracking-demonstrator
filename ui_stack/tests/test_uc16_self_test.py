@@ -12,7 +12,12 @@ import time
 
 import pytest
 
-from aimbot.uc16_self_test import (
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "perception_stack" / "detection_tracking"))  # where uc16_self_test.py lives
+from uc16_self_test import (
     Check,
     SessionStartGate,
     StartBlocked,

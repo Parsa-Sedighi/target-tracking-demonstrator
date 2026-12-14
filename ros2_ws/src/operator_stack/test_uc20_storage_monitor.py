@@ -15,7 +15,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from aimbot.uc20_storage_monitor import StorageLevel, StorageMonitor, StoppableRecorder
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # uc20_storage_monitor.py is next to this test
+from uc20_storage_monitor import StorageLevel, StorageMonitor, StoppableRecorder
 
 FRAME = bytes(64 * 1024)
 

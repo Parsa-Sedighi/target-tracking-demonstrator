@@ -117,11 +117,6 @@ def analyze(session: Path) -> dict:
         out["latency_ms_p50"] = float(np.percentile(lat, 50))
         out["latency_ms_p95"] = float(np.percentile(lat, 95))
         out["latency_ms_max"] = float(np.max(lat))
-    # range (UC-5)
-    rng = np.array([_f(r["range_m"]) for r in rows])
-    on = np.array([r["range_on_target"] == "1" for r in rows])
-    if (on & np.isfinite(rng)).any():
-        out["range_on_target_mean_m"] = float(np.nanmean(rng[on]))
     # re-acquisition (ES-03.1) from the event log
     lost_t, reacq, alerts = None, [], 0
     for ev in events:

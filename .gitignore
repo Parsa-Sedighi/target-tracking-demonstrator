@@ -14,3 +14,7 @@ runs/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# AimBot prototype: run logs, and the stock COCO model that downloads on first run
+/aimbot_prototype/logs/
+/aimbot_prototype/models/yolo26n.pt

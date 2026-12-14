@@ -61,6 +61,7 @@ class _Client:
         self.server, self.sock, self.addr = server, sock, addr
         self.lock = threading.Lock()
         self.alive = True
+        self._gone = threading.Event()
         threading.Thread(target=self._reader, name=f"gw-rx-{addr}", daemon=True).start()
         threading.Thread(target=self._writer, name=f"gw-tx-{addr}", daemon=True).start()
 
@@ -80,6 +81,14 @@ class _Client:
         except Exception as exc:
             log.info("gateway client %s reader ended: %s", self.addr, exc)
         self.alive = False
+        self._closed()
+
+    def _closed(self) -> None:
+        """Runs once per client, from whichever of its threads ends first."""
+        if self._gone.is_set():
+            return
+        self._gone.set()
+        self.server.client_gone(self)
 
     def _writer(self) -> None:
         cfg = self.server.cfg
@@ -118,6 +127,7 @@ class _Client:
             self.sock.close()
         except Exception:
             pass
+        self._closed()
 
 
 def _json_default(o):
@@ -165,6 +175,16 @@ class GatewayServer:
             c.settimeout(None)
             self.clients = [x for x in self.clients if x.alive] + [_Client(self, c, addr)]
             self.engine._event("gateway", f"operator connected from {addr[0]}")
+
+    def client_gone(self, client: "_Client") -> None:
+        if self._stop.is_set():
+            return
+        self.engine._event("gateway", f"operator disconnected ({client.addr[0]})")
+        if not any(c.alive for c in self.clients if c is not client):
+            # communication with the operator dropped: stow (stop, laser off, gimbal home)
+            hook = getattr(self.engine, "on_operator_link_lost", None)
+            if hook is not None:
+                hook(f"({client.addr[0]})")
 
     def stop(self) -> None:
         self._stop.set()

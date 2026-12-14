@@ -12,7 +12,12 @@ import time
 
 import numpy as np
 
-from aimbot.uc17_save_shutdown import SaveAndShutdown, SessionRecorder, verify_session
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "ui_stack" / "src"))  # where uc17_save_shutdown.py lives
+from uc17_save_shutdown import SaveAndShutdown, SessionRecorder, verify_session
 
 
 class SlewingGimbal:

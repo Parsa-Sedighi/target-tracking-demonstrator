@@ -12,7 +12,12 @@ import math
 
 import numpy as np
 
-from aimbot.uc11_click_designate import ClickDesignationTracker, px_per_deg_for_width
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "ros2_ws" / "src" / "perception_stack"))  # where uc11_click_designate.py lives
+from uc11_click_designate import ClickDesignationTracker, px_per_deg_for_width
 
 WIDTH, HEIGHT, FPS = 640, 480, 30
 RANGE_M = 10 * 0.3048

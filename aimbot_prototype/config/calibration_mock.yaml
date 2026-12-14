@@ -4,11 +4,8 @@ sim:
   scenario: calibration_board
 gimbal:
   backend: sim
-lidar:
+laser:
   backend: sim
-  bias_cm: 2.5
-  noise_cm: 0.2
-  corrupt_prob: 0.0
 detector:
   backend: sim_truth
   enabled: false
