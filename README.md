@@ -121,11 +121,12 @@ simulated camera on a simulated gimbal.
 python -m pytest
 ```
 
-Expected: the tests that don't open a window gave **114 passed, 1 skipped** in about 1.5 minutes;
+Expected: the tests that don't open a window gave **139 passed, 1 skipped** in about 2 minutes;
 the GUI tests add 29 more. The real-time simulator tests depend on timing, so run them on an
 otherwise idle computer. One test is known to be flaky:
 `tests/test_integration.py::test_reacquire_after_occlusion` depends on real-time timing and fails
-in roughly 1 run in 5. If it is the only failure, rerun it on its own with
+in roughly half the runs: the drone is reacquired after the occlusion, but sometimes later than the
+2.0 s the test allows. If it is the only failure, rerun it on its own with
 `python -m pytest tests/test_integration.py::test_reacquire_after_occlusion`.
 
 **If no window opens** and you see `DLL load failed while importing sip: An Application Control
@@ -146,7 +147,7 @@ When you are done, run `deactivate` and `cd ..` to return to the repository root
 Each use case has automated acceptance tests. They run against simulated or injected inputs: no
 hardware is needed, and none of them proves real-hardware performance.
 
-**Setup (once).** UC-07, UC-09 and the prototype's Stow tests run in the prototype's venv, from
+**Setup (once).** UC-07, UC-09, UC-23 and the prototype's Stow tests run in the prototype's venv, from
 `aimbot_prototype/` (see [Running the prototype](#running-the-prototype)). The other use cases live in
 `ros2_ws/` and `ui_stack/`. They use a second venv in the repository root, because they need
 different Qt and OpenCV packages (PySide6 and `opencv-python-headless`), which conflict with the
@@ -166,6 +167,7 @@ command to avoid creating `.pytest_cache` folders.
 | UC-07 Laser calibration | `aimbot_prototype/` (prototype) | `python -m pytest tests/test_calibration.py` | 21 passed |
 | UC-09 Search mode on target loss | `aimbot_prototype/` (prototype) | `python -m pytest tests/test_search_mode.py` | 21 passed |
 | Stow (AimBot prototype) | `aimbot_prototype/` (prototype) | `python -m pytest tests/test_stow.py` | 8 passed |
+| UC-23 Pointing errors at the camera frame rate | `aimbot_prototype/` (prototype) | `python -m pytest tests/test_pointing_error_rate.py` | 25 passed |
 | UC-10 Camera swap | repository root | `python -m pytest ros2_ws/src/integration_stack/sensor_interface/test_camera_source.py ui_stack/tests/test_camera_swap.py` | 28 passed |
 | UC-11 Click to designate any object | repository root | `python -m pytest ui_stack/tests/test_uc11_click_designate.py` | 3 passed |
 | UC-12 Keep the chosen target when paths cross | repository root | `python -m pytest ui_stack/tests/test_uc12_target_retention.py` | 3 passed |

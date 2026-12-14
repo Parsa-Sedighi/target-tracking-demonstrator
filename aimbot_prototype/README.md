@@ -92,11 +92,12 @@ python -m aimbot -c webcam --video ../Drone2.mp4 --target drone --auto-start
 python -m pytest -m "not slow"   # unit tests
 python -m pytest                 # all tests, including real-time simulator tests (a few minutes)
 ```
-When these instructions were checked (December 2026), the tests that don't open a window gave **114 passed, 1 skipped** in about 1.5 minutes. The GUI tests
+When these instructions were checked (December 2026), the tests that don't open a window gave **139 passed, 1 skipped** in about 2 minutes. The GUI tests
 (`tests/test_calibration.py`, `tests/test_stow.py`, about 30 more tests) also run as part of
 `python -m pytest`. The real-time simulator tests depend on timing, so run them on an otherwise idle computer.
 One known flaky test: `tests/test_integration.py::test_reacquire_after_occlusion` depends on
-real-time timing and fails in roughly 1 run in 5. If it is the only failure, rerun it on its own
+real-time timing and fails in roughly half the runs: the drone is reacquired after the occlusion,
+but sometimes later than the 2.0 s the test allows. If it is the only failure, rerun it on its own
 with `python -m pytest tests/test_integration.py::test_reacquire_after_occlusion`.
 
 ### Troubleshooting
